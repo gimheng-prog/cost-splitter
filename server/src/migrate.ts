@@ -3,7 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pool, withTransaction } from './db.js';
 
-const migrationsDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../migrations');
+const here = path.dirname(fileURLToPath(import.meta.url));
+// src/ (tsx) is one level below the package root; dist/src/ (compiled) is two.
+const migrationsDir = [path.resolve(here, '../migrations'), path.resolve(here, '../../migrations')].find((d) =>
+  fs.existsSync(d),
+)!;
 
 export async function migrate(): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS schema_migrations (
