@@ -10,7 +10,8 @@
   ],
   "scripts": {
     "dev": "wrangler dev --port 8787 & npm run dev -w client",
-    "build": "npm run typecheck -w server && npm run build -w client",
+    "typecheck": "npm run typecheck -w server && tsc -p client/tsconfig.json --noEmit",
+    "build": "npm run typecheck && npm run build -w client",
     "seed": "npm run seed -w server",
     "test": "npm test -w server",
     "deploy": "npm run build && wrangler deploy"

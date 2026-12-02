@@ -13,7 +13,7 @@ interface Props {
   onSaved: () => void;
 }
 
-const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+const MAX_RAW_PHOTO_BYTES = 25 * 1024 * 1024;
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -64,8 +64,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
       e.target.value = '';
       return;
     }
-    if (f && f.size > MAX_RECEIPT_BYTES) {
-      setError('Receipt must be 5 MB or smaller');
+    if (f && f.size > MAX_RAW_PHOTO_BYTES) {
+      setError('Photo must be 25 MB or smaller');
       e.target.value = '';
       return;
     }
@@ -161,8 +161,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
         </div>
 
         <label>
-          Receipt photo (JPG/PNG, up to 5 MB)
-          <input type="file" accept="image/jpeg,image/png" capture="environment" onChange={onFile} />
+          Receipt photo (JPG or PNG). Large photos are shrunk automatically before upload.
+          <input type="file" accept="image/jpeg,image/png" onChange={onFile} />
         </label>
         {expense?.receiptUrl && !receipt && (
           <label className="check">
