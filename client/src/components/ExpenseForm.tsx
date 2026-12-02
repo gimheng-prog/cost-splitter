@@ -164,7 +164,7 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
         </div>
 
         <label>
-          Receipt photo (JPG or PNG). Large photos are shrunk automatically before upload.
+          <span>Receipt photo (JPG or PNG). Large photos are shrunk automatically before upload.</span>
           <input type="file" accept="image/jpeg,image/png" onChange={onFile} />
         </label>
         {expense?.receiptUrl && !receipt && (

@@ -102,17 +102,19 @@ const ADDED_COLUMNS: { column: string; tableInfo: string; alter: string }[] = [
 ];
 
 async function ensureColumns(db: D1Database): Promise<void> {
-  // Fixed SQL strings only: nothing here is built from input.
-  for (const { column, tableInfo, alter } of ADDED_COLUMNS) {
-    const info = await db.prepare(tableInfo).all<{ name: string }>();
-    if (info.results.some((c) => c.name === column)) continue;
-    try {
-      await db.prepare(alter).run();
-    } catch (err) {
-      // Another Worker instance may have added it between the check and the ALTER.
-      if (!/duplicate column/i.test(String((err as Error)?.message ?? err))) throw err;
-    }
-  }
+  // Fixed SQL strings only: nothing here is built from input. The columns are independent, so they run in parallel.
+  await Promise.all(
+    ADDED_COLUMNS.map(async ({ column, tableInfo, alter }) => {
+      const info = await db.prepare(tableInfo).all<{ name: string }>();
+      if (info.results.some((c) => c.name === column)) return;
+      try {
+        await db.prepare(alter).run();
+      } catch (err) {
+        // Another Worker instance may have added it between the check and the ALTER.
+        if (!/duplicate column/i.test(String((err as Error)?.message ?? err))) throw err;
+      }
+    }),
+  );
 }
 
 const ready = new WeakMap<D1Database, Promise<void>>();

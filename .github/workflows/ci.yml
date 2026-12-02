@@ -15,7 +15,9 @@ jobs:
           node-version: 22
           cache: npm
 
-      - run: npm ci
+      # Lifecycle scripts are off; only the two packages that need theirs (native binaries) run them.
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild esbuild workerd
       - run: npm run typecheck
       - run: npm test
       - run: npm run build -w client

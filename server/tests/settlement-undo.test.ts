@@ -122,7 +122,7 @@ describe('undoing a recorded payment', () => {
     const { Alice, Charlie } = users;
     // The app only lets payers and payees record payments, so set the recorder directly: Charlie is neither party here.
     await t.env.DB.prepare('UPDATE settlements SET created_by = ? WHERE id = ?').bind(Charlie.id, s1).run();
-    expect((await Alice.agent.get(`/api/trips/${tripId}/settlement`)).body.history.length).toBe(1);
+    expect((await Alice.agent.get(`/api/trips/${tripId}/settlement`)).body.history).toHaveLength(1);
     expect((await Charlie.agent.delete(`/api/trips/${tripId}/settlements/${s1}`)).status).toBe(200);
   });
 
