@@ -1,51 +1,61 @@
-import type { NextFunction, Request, Response } from 'express';
-import jwt from 'jsonwebtoken';
-import { config } from './config.js';
-import { pool } from './db.js';
+import { Buffer } from 'node:buffer';
+import type { Context, Next } from 'hono';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { sign, verify } from 'hono/jwt';
+import { first, run } from './db.js';
 import { HttpError } from './errors.js';
+import type { AppEnv, AuthUser } from './types.js';
 
 export const COOKIE_NAME = 'tripsplit_token';
+const MAX_AGE = 7 * 24 * 3600;
+const secrets = new WeakMap<D1Database, Promise<string>>();
 
-export interface AuthUser {
-  id: number;
-  name: string;
-  email: string;
+async function loadOrCreateSecret(db: D1Database): Promise<string> {
+  const fresh = Buffer.from(crypto.getRandomValues(new Uint8Array(48))).toString('base64');
+  await run(db, "INSERT OR IGNORE INTO app_settings (key, value) VALUES ('jwt_secret', ?)", fresh);
+  const row = await first<{ value: string }>(db, "SELECT value FROM app_settings WHERE key = 'jwt_secret'");
+  return row!.value;
 }
 
-declare global {
-  // eslint-disable-next-line @typescript-eslint/no-namespace
-  namespace Express {
-    interface Request {
-      user?: AuthUser;
-    }
+/** JWT_SECRET from the environment if set, otherwise a random one generated once and kept in D1. */
+function jwtSecret(c: Context<AppEnv>): Promise<string> {
+  if (c.env.JWT_SECRET) return Promise.resolve(c.env.JWT_SECRET);
+  let p = secrets.get(c.env.DB);
+  if (!p) {
+    p = loadOrCreateSecret(c.env.DB);
+    secrets.set(c.env.DB, p);
   }
+  return p;
 }
 
-export function issueToken(res: Response, userId: number) {
-  const token = jwt.sign({ sub: userId }, config.jwtSecret, { expiresIn: '7d' });
-  res.cookie(COOKIE_NAME, token, {
+export async function issueToken(c: Context<AppEnv>, userId: number) {
+  const now = Math.floor(Date.now() / 1000);
+  const token = await sign({ sub: userId, iat: now, exp: now + MAX_AGE }, await jwtSecret(c), 'HS256');
+  setCookie(c, COOKIE_NAME, token, {
     httpOnly: true,
-    sameSite: 'lax',
-    secure: config.cookieSecure,
-    maxAge: 7 * 24 * 3600 * 1000,
+    sameSite: 'Lax',
+    secure: new URL(c.req.url).protocol === 'https:',
+    path: '/',
+    maxAge: MAX_AGE,
   });
 }
 
-export async function requireAuth(req: Request, _res: Response, next: NextFunction) {
+export function clearToken(c: Context<AppEnv>) {
+  deleteCookie(c, COOKIE_NAME, { path: '/' });
+}
+
+export async function requireAuth(c: Context<AppEnv>, next: Next) {
+  const token = getCookie(c, COOKIE_NAME);
+  if (!token) throw new HttpError(401, 'Please log in');
+  let sub: number;
   try {
-    const token = req.cookies?.[COOKIE_NAME];
-    if (!token) throw new HttpError(401, 'Please log in');
-    let payload: jwt.JwtPayload;
-    try {
-      payload = jwt.verify(token, config.jwtSecret) as jwt.JwtPayload;
-    } catch {
-      throw new HttpError(401, 'Your session has expired, please log in again');
-    }
-    const { rows } = await pool.query('SELECT id, name, email FROM users WHERE id = $1', [Number(payload.sub)]);
-    if (!rows[0]) throw new HttpError(401, 'Please log in');
-    req.user = rows[0];
-    next();
-  } catch (err) {
-    next(err);
+    const payload = await verify(token, await jwtSecret(c), 'HS256');
+    sub = Number(payload.sub);
+  } catch {
+    throw new HttpError(401, 'Your session has expired, please log in again');
   }
+  const user = await first<AuthUser>(c.env.DB, 'SELECT id, name, email FROM users WHERE id = ?', sub);
+  if (!user) throw new HttpError(401, 'Please log in');
+  c.set('user', user);
+  await next();
 }

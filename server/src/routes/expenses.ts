@@ -1,42 +1,24 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { Router } from 'express';
-import multer from 'multer';
-import type pg from 'pg';
+import { Buffer } from 'node:buffer';
+import { Hono } from 'hono';
 import { assertMember, loadTripForMember, parseId, tripMemberIds } from '../access.js';
-import { config } from '../config.js';
-import { pool, withTransaction } from '../db.js';
-import { ah, badRequest, forbidden, notFound } from '../errors.js';
+import { type Body, readBody } from '../body.js';
+import { all, first, run } from '../db.js';
+import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import { equalSplit, fromCents, isValidAmount, percentSplit, reconcileShares, toCents } from '../money.js';
+import type { AppEnv } from '../types.js';
 
 export const CATEGORIES = ['Food', 'Transport', 'Accommodation', 'Activities', 'Shopping', 'Other'] as const;
-const MIME_EXT: Record<string, string> = { 'image/jpeg': '.jpg', 'image/png': '.png' };
-
-const uploadDir = path.resolve(config.uploadDir);
-fs.mkdirSync(uploadDir, { recursive: true });
-
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: uploadDir,
-    filename: (_req, file, cb) => cb(null, crypto.randomUUID() + MIME_EXT[file.mimetype]),
-  }),
-  limits: { fileSize: 5 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => {
-    if (MIME_EXT[file.mimetype]) cb(null, true);
-    else cb(badRequest('Receipt must be a JPG or PNG image'));
-  },
-});
+const RECEIPT_TYPES = ['image/jpeg', 'image/png'];
+/**
+ * Receipts are stored in D1 as base64, and a D1 row is capped at 2 MB, so the stored image must stay
+ * under about 1.4 MB. The app shrinks phone photos before uploading, so this is rarely reached.
+ */
+export const MAX_RECEIPT_BYTES = 1_400_000;
 
 /** Routes nested under /api/trips/:id/expenses */
-export const tripExpensesRouter = Router({ mergeParams: true });
+export const tripExpenseRoutes = new Hono<AppEnv>();
 /** Routes under /api/expenses */
-export const expensesRouter = Router();
-
-function removeFile(filename: string | null | undefined) {
-  if (!filename) return;
-  fs.promises.unlink(path.join(uploadDir, path.basename(filename))).catch(() => {});
-}
+export const expenseRoutes = new Hono<AppEnv>();
 
 function parseJsonField<T>(value: unknown, label: string): T | undefined {
   if (value === undefined || value === '') return undefined;
@@ -57,7 +39,7 @@ interface ParsedExpense {
   shares: { userId: number; shareCents: number }[];
 }
 
-function parseExpenseBody(body: Record<string, unknown>, memberIds: number[], userId: number): ParsedExpense {
+function parseExpenseBody(body: Body, memberIds: number[], userId: number): ParsedExpense {
   const description = String(body.description ?? '').trim();
   if (!description) throw badRequest('Item description is required');
   if (description.length > 500) throw badRequest('Description must be 500 characters or fewer');
@@ -76,7 +58,7 @@ function parseExpenseBody(body: Record<string, unknown>, memberIds: number[], us
     throw badRequest('Date must be a valid date');
   }
 
-  let participants = parseJsonField<unknown[]>(body.participants, 'Participants') ?? memberIds;
+  const participants = parseJsonField<unknown[]>(body.participants, 'Participants') ?? memberIds;
   if (!Array.isArray(participants)) throw badRequest('Participants must be a list');
   const participantIds = [...new Set(participants.map(Number))];
   if (participantIds.length === 0) throw badRequest('An expense needs at least one participant');
@@ -115,165 +97,211 @@ function parseExpenseBody(body: Record<string, unknown>, memberIds: number[], us
   };
 }
 
-async function writeShares(c: pg.PoolClient, expenseId: number, shares: ParsedExpense['shares']) {
-  await c.query('DELETE FROM expense_participants WHERE expense_id = $1', [expenseId]);
-  for (const s of shares) {
-    await c.query('INSERT INTO expense_participants (expense_id, user_id, share_amount) VALUES ($1, $2, $3)', [
-      expenseId,
-      s.userId,
-      fromCents(s.shareCents),
-    ]);
-  }
+/** Validates the uploaded receipt, if any, and returns it ready to store. */
+async function readReceipt(body: Body): Promise<{ contentType: string; base64: string } | null> {
+  const file = body.receipt;
+  if (file === undefined || file === '' || typeof file === 'string') return null;
+  if (!(file instanceof File)) throw badRequest('Receipt upload is not valid');
+  if (!RECEIPT_TYPES.includes(file.type)) throw badRequest('Receipt must be a JPG or PNG image');
+  if (file.size > MAX_RECEIPT_BYTES) throw new HttpError(413, 'Receipt image is too large. Please try a smaller photo.');
+  return { contentType: file.type, base64: Buffer.from(await file.arrayBuffer()).toString('base64') };
 }
 
-export async function listExpenses(tripId: number, filters: { category?: string; payerId?: number; id?: number } = {}) {
-  const where = ['e.trip_id = $1'];
-  const params: unknown[] = [tripId];
+/** Statement that inserts all shares for an expense; `expenseIdSql` is a SQL expression for the expense id. */
+function insertShares(db: D1Database, expenseIdSql: string, shares: ParsedExpense['shares'], idParam: number[] = []) {
+  return db
+    .prepare(
+      `INSERT INTO expense_participants (expense_id, user_id, share_cents)
+       SELECT ${expenseIdSql}, json_extract(value, '$.u'), json_extract(value, '$.c') FROM json_each(?)`,
+    )
+    .bind(...idParam, JSON.stringify(shares.map((s) => ({ u: s.userId, c: s.shareCents }))));
+}
+
+interface ExpenseRow {
+  id: number;
+  tripId: number;
+  description: string;
+  amountCents: number;
+  category: string;
+  expenseDate: string;
+  createdAt: string;
+  payerId: number;
+  payerName: string;
+  createdBy: number;
+  hasReceipt: number;
+}
+
+export async function listExpenses(
+  db: D1Database,
+  tripId: number,
+  filters: { category?: string; payerId?: number; id?: number } = {},
+) {
+  const where = ['e.trip_id = ?'];
+  const params: (string | number)[] = [tripId];
   if (filters.category) {
+    where.push('e.category = ?');
     params.push(filters.category);
-    where.push(`e.category = $${params.length}`);
   }
   if (filters.payerId) {
+    where.push('e.payer_id = ?');
     params.push(filters.payerId);
-    where.push(`e.payer_id = $${params.length}`);
   }
   if (filters.id) {
+    where.push('e.id = ?');
     params.push(filters.id);
-    where.push(`e.id = $${params.length}`);
   }
-  const { rows } = await pool.query(
-    `SELECT e.id, e.trip_id AS "tripId", e.description, e.amount::text AS amount, e.category,
-            to_char(e.expense_date, 'YYYY-MM-DD') AS "expenseDate", e.receipt_url, e.created_at AS "createdAt",
-            e.payer_id AS "payerId", p.name AS "payerName", e.created_by AS "createdBy",
-            COALESCE(json_agg(json_build_object('userId', ep.user_id, 'name', u.name, 'shareAmount', ep.share_amount::text)
-                     ORDER BY ep.user_id) FILTER (WHERE ep.id IS NOT NULL), '[]') AS participants
-       FROM expenses e
-       JOIN users p ON p.id = e.payer_id
-       LEFT JOIN expense_participants ep ON ep.expense_id = e.id
-       LEFT JOIN users u ON u.id = ep.user_id
-      WHERE ${where.join(' AND ')}
-      GROUP BY e.id, p.name
-      ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC`,
-    params,
-  );
-  return rows.map(({ receipt_url, ...r }) => ({
-    ...r,
-    receiptUrl: receipt_url ? `/api/expenses/${r.id}/receipt` : null,
+  const cond = where.join(' AND ');
+  const [expenses, shares] = await Promise.all([
+    all<ExpenseRow>(
+      db,
+      `SELECT e.id, e.trip_id AS tripId, e.description, e.amount_cents AS amountCents, e.category,
+              e.expense_date AS expenseDate, e.created_at AS createdAt, e.payer_id AS payerId,
+              p.name AS payerName, e.created_by AS createdBy,
+              EXISTS (SELECT 1 FROM receipts r WHERE r.expense_id = e.id) AS hasReceipt
+         FROM expenses e JOIN users p ON p.id = e.payer_id
+        WHERE ${cond}
+        ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC`,
+      ...params,
+    ),
+    all<{ expenseId: number; userId: number; name: string; shareCents: number }>(
+      db,
+      `SELECT ep.expense_id AS expenseId, ep.user_id AS userId, u.name, ep.share_cents AS shareCents
+         FROM expense_participants ep JOIN expenses e ON e.id = ep.expense_id JOIN users u ON u.id = ep.user_id
+        WHERE ${cond}
+        ORDER BY ep.user_id`,
+      ...params,
+    ),
+  ]);
+  const byExpense = new Map<number, { userId: number; name: string; shareAmount: string }[]>();
+  for (const s of shares) {
+    const list = byExpense.get(s.expenseId) ?? [];
+    list.push({ userId: s.userId, name: s.name, shareAmount: fromCents(s.shareCents) });
+    byExpense.set(s.expenseId, list);
+  }
+  return expenses.map(({ amountCents, hasReceipt, ...e }) => ({
+    ...e,
+    amount: fromCents(amountCents),
+    receiptUrl: hasReceipt ? `/api/expenses/${e.id}/receipt` : null,
+    participants: byExpense.get(e.id) ?? [],
   }));
 }
 
-tripExpensesRouter.get(
-  '/',
-  ah(async (req, res) => {
-    const trip = await loadTripForMember(parseId(req.params.id), req.user!.id);
-    const category = req.query.category ? String(req.query.category) : undefined;
-    const payerId = req.query.payerId ? Number(req.query.payerId) : undefined;
-    res.json({ expenses: await listExpenses(trip.id, { category, payerId }) });
-  }),
-);
+tripExpenseRoutes.get('/', async (c) => {
+  const trip = await loadTripForMember(c.env.DB, parseId(c.req.param('id')), c.get('user').id);
+  const category = c.req.query('category') || undefined;
+  const payerId = c.req.query('payerId') ? Number(c.req.query('payerId')) : undefined;
+  return c.json({ expenses: await listExpenses(c.env.DB, trip.id, { category, payerId }) });
+});
 
-tripExpensesRouter.post(
-  '/',
-  upload.single('receipt'),
-  ah(async (req, res) => {
-    try {
-      const trip = await loadTripForMember(parseId(req.params.id), req.user!.id);
-      const memberIds = await tripMemberIds(trip.id);
-      const e = parseExpenseBody(req.body ?? {}, memberIds, req.user!.id);
-      const id = await withTransaction(async (c) => {
-        const { rows } = await c.query(
-          `INSERT INTO expenses (trip_id, payer_id, created_by, description, amount, category, expense_date, receipt_url)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-          [trip.id, e.payerId, req.user!.id, e.description, fromCents(e.amountCents), e.category, e.expenseDate,
-            req.file?.filename ?? null],
-        );
-        await writeShares(c, rows[0].id, e.shares);
-        return rows[0].id as number;
-      });
-      const [expense] = await listExpenses(trip.id, { id });
-      res.status(201).json({ expense });
-    } catch (err) {
-      removeFile(req.file?.filename);
-      throw err;
-    }
-  }),
-);
+tripExpenseRoutes.post('/', async (c) => {
+  const db = c.env.DB;
+  const userId = c.get('user').id;
+  const trip = await loadTripForMember(db, parseId(c.req.param('id')), userId);
+  const memberIds = await tripMemberIds(db, trip.id);
+  const body = await readBody(c);
+  const e = parseExpenseBody(body, memberIds, userId);
+  const receipt = await readReceipt(body);
+  // One batch = one transaction, and D1 runs writes one at a time, so MAX(id) is the expense just inserted.
+  const newId = '(SELECT MAX(id) FROM expenses)';
+  const stmts = [
+    db
+      .prepare(
+        `INSERT INTO expenses (trip_id, payer_id, created_by, description, amount_cents, category, expense_date)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(trip.id, e.payerId, userId, e.description, e.amountCents, e.category, e.expenseDate),
+    insertShares(db, newId, e.shares),
+  ];
+  if (receipt) {
+    stmts.push(
+      db
+        .prepare(`INSERT INTO receipts (expense_id, content_type, data_base64) VALUES (${newId}, ?, ?)`)
+        .bind(receipt.contentType, receipt.base64),
+    );
+  }
+  stmts.push(db.prepare(`SELECT ${newId} AS id`));
+  const results = await db.batch(stmts);
+  const id = (results[results.length - 1].results[0] as { id: number }).id;
+  const [expense] = await listExpenses(db, trip.id, { id });
+  return c.json({ expense }, 201);
+});
 
-async function loadExpenseForEdit(expenseId: number, userId: number) {
-  const { rows } = await pool.query('SELECT id, trip_id, created_by, receipt_url FROM expenses WHERE id = $1', [
+async function loadExpenseForEdit(db: D1Database, expenseId: number, userId: number) {
+  const expense = await first<{ id: number; trip_id: number; created_by: number }>(
+    db,
+    'SELECT id, trip_id, created_by FROM expenses WHERE id = ?',
     expenseId,
-  ]);
-  const expense = rows[0];
+  );
   if (!expense) throw notFound('Expense not found');
-  const trip = await loadTripForMember(expense.trip_id, userId);
+  const trip = await loadTripForMember(db, expense.trip_id, userId);
   if (expense.created_by !== userId && trip.owner_id !== userId) {
     throw forbidden('Only the person who added this expense or the trip owner can change it');
   }
   return { expense, trip };
 }
 
-expensesRouter.get(
-  '/:id',
-  ah(async (req, res) => {
-    const id = parseId(req.params.id);
-    const { rows } = await pool.query('SELECT trip_id FROM expenses WHERE id = $1', [id]);
-    if (!rows[0]) throw notFound('Expense not found');
-    await loadTripForMember(rows[0].trip_id, req.user!.id);
-    const [expense] = await listExpenses(rows[0].trip_id, { id });
-    res.json({ expense });
-  }),
-);
+expenseRoutes.get('/:id', async (c) => {
+  const id = parseId(c.req.param('id'));
+  const row = await first<{ trip_id: number }>(c.env.DB, 'SELECT trip_id FROM expenses WHERE id = ?', id);
+  if (!row) throw notFound('Expense not found');
+  await loadTripForMember(c.env.DB, row.trip_id, c.get('user').id);
+  const [expense] = await listExpenses(c.env.DB, row.trip_id, { id });
+  return c.json({ expense });
+});
 
-expensesRouter.put(
-  '/:id',
-  upload.single('receipt'),
-  ah(async (req, res) => {
-    try {
-      const { expense, trip } = await loadExpenseForEdit(parseId(req.params.id), req.user!.id);
-      const memberIds = await tripMemberIds(trip.id);
-      const e = parseExpenseBody(req.body ?? {}, memberIds, req.user!.id);
-      const removeReceipt = String(req.body?.removeReceipt) === 'true';
-      const receipt = req.file?.filename ?? (removeReceipt ? null : expense.receipt_url);
-      await withTransaction(async (c) => {
-        await c.query(
-          `UPDATE expenses SET payer_id = $1, description = $2, amount = $3, category = $4, expense_date = $5,
-                  receipt_url = $6 WHERE id = $7`,
-          [e.payerId, e.description, fromCents(e.amountCents), e.category, e.expenseDate, receipt, expense.id],
-        );
-        await writeShares(c, expense.id, e.shares);
-      });
-      if (receipt !== expense.receipt_url) removeFile(expense.receipt_url);
-      const [updated] = await listExpenses(trip.id, { id: expense.id });
-      res.json({ expense: updated });
-    } catch (err) {
-      removeFile(req.file?.filename);
-      throw err;
-    }
-  }),
-);
+expenseRoutes.put('/:id', async (c) => {
+  const db = c.env.DB;
+  const userId = c.get('user').id;
+  const { expense, trip } = await loadExpenseForEdit(db, parseId(c.req.param('id')), userId);
+  const memberIds = await tripMemberIds(db, trip.id);
+  const body = await readBody(c);
+  const e = parseExpenseBody(body, memberIds, userId);
+  const receipt = await readReceipt(body);
+  const removeReceipt = String(body.removeReceipt) === 'true';
+  const stmts = [
+    db
+      .prepare(
+        `UPDATE expenses SET payer_id = ?, description = ?, amount_cents = ?, category = ?, expense_date = ?
+          WHERE id = ?`,
+      )
+      .bind(e.payerId, e.description, e.amountCents, e.category, e.expenseDate, expense.id),
+    db.prepare('DELETE FROM expense_participants WHERE expense_id = ?').bind(expense.id),
+    insertShares(db, '?', e.shares, [expense.id]),
+  ];
+  if (receipt) {
+    stmts.push(
+      db
+        .prepare('INSERT OR REPLACE INTO receipts (expense_id, content_type, data_base64) VALUES (?, ?, ?)')
+        .bind(expense.id, receipt.contentType, receipt.base64),
+    );
+  } else if (removeReceipt) {
+    stmts.push(db.prepare('DELETE FROM receipts WHERE expense_id = ?').bind(expense.id));
+  }
+  await db.batch(stmts);
+  const [updated] = await listExpenses(db, trip.id, { id: expense.id });
+  return c.json({ expense: updated });
+});
 
-expensesRouter.delete(
-  '/:id',
-  ah(async (req, res) => {
-    const { expense } = await loadExpenseForEdit(parseId(req.params.id), req.user!.id);
-    await pool.query('DELETE FROM expenses WHERE id = $1', [expense.id]);
-    removeFile(expense.receipt_url);
-    res.json({ ok: true });
-  }),
-);
+expenseRoutes.delete('/:id', async (c) => {
+  const { expense } = await loadExpenseForEdit(c.env.DB, parseId(c.req.param('id')), c.get('user').id);
+  await run(c.env.DB, 'DELETE FROM expenses WHERE id = ?', expense.id);
+  return c.json({ ok: true });
+});
 
-expensesRouter.get(
-  '/:id/receipt',
-  ah(async (req, res) => {
-    const { rows } = await pool.query('SELECT trip_id, receipt_url FROM expenses WHERE id = $1', [
-      parseId(req.params.id),
-    ]);
-    if (!rows[0]) throw notFound('Expense not found');
-    await loadTripForMember(rows[0].trip_id, req.user!.id);
-    if (!rows[0].receipt_url) throw notFound('This expense has no receipt');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.sendFile(path.join(uploadDir, path.basename(rows[0].receipt_url)), (err) => {
-      if (err && !res.headersSent) res.status(404).json({ error: 'Receipt file is missing' });
-    });
-  }),
-);
+expenseRoutes.get('/:id/receipt', async (c) => {
+  const db = c.env.DB;
+  const row = await first<{ trip_id: number; content_type: string | null; data_base64: string | null }>(
+    db,
+    `SELECT e.trip_id, r.content_type, r.data_base64
+       FROM expenses e LEFT JOIN receipts r ON r.expense_id = e.id WHERE e.id = ?`,
+    parseId(c.req.param('id')),
+  );
+  if (!row) throw notFound('Expense not found');
+  await loadTripForMember(db, row.trip_id, c.get('user').id);
+  if (!row.data_base64 || !row.content_type) throw notFound('This expense has no receipt');
+  return c.body(new Uint8Array(Buffer.from(row.data_base64, 'base64')), 200, {
+    'Content-Type': row.content_type,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-cache',
+  });
+});

@@ -1,4 +1,4 @@
-import { pool } from './db.js';
+import { all, first } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
 
 export interface TripRow {
@@ -19,23 +19,22 @@ export function parseId(value: unknown): number {
 }
 
 /** Loads a trip and verifies the user is a member (404 if missing, 403 if not a member). */
-export async function loadTripForMember(tripId: number, userId: number): Promise<TripRow> {
-  const { rows } = await pool.query<TripRow>(
-    `SELECT id, name, description, to_char(start_date, 'YYYY-MM-DD') AS start_date,
-            to_char(end_date, 'YYYY-MM-DD') AS end_date, currency, owner_id, created_at
-       FROM trips WHERE id = $1`,
-    [tripId],
+export async function loadTripForMember(db: D1Database, tripId: number, userId: number): Promise<TripRow> {
+  const trip = await first<TripRow & { is_member: number }>(
+    db,
+    `SELECT t.*, EXISTS (SELECT 1 FROM trip_members WHERE trip_id = t.id AND user_id = ?) AS is_member
+       FROM trips t WHERE t.id = ?`,
+    userId,
+    tripId,
   );
-  const trip = rows[0];
   if (!trip) throw notFound('Trip not found');
-  const m = await pool.query('SELECT 1 FROM trip_members WHERE trip_id = $1 AND user_id = $2', [tripId, userId]);
-  if (!m.rowCount) throw forbidden();
+  if (!trip.is_member) throw forbidden();
   return trip;
 }
 
-export async function tripMemberIds(tripId: number): Promise<number[]> {
-  const { rows } = await pool.query('SELECT user_id FROM trip_members WHERE trip_id = $1', [tripId]);
-  return rows.map((r) => r.user_id as number);
+export async function tripMemberIds(db: D1Database, tripId: number): Promise<number[]> {
+  const rows = await all<{ user_id: number }>(db, 'SELECT user_id FROM trip_members WHERE trip_id = ?', tripId);
+  return rows.map((r) => r.user_id);
 }
 
 export function requireOwner(trip: TripRow, userId: number, action = 'do this') {
