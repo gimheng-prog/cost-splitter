@@ -1,16 +1,9 @@
-import { useEffect, useState } from 'react';
-import { api, money, type Balance, type Trip } from '../api';
+import { money, type Balance, type Trip } from '../api';
+import { useApi } from '../useApi';
 
 export function BalancesTab({ trip, version }: { trip: Trip; version: number }) {
-  const [balances, setBalances] = useState<Balance[] | null>(null);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    api
-      .get<{ balances: Balance[] }>(`/api/trips/${trip.id}/balances`)
-      .then((r) => setBalances(r.balances))
-      .catch((e) => setError(e.message));
-  }, [trip.id, version]);
+  const { data, error } = useApi<{ balances: Balance[] }>(`/api/trips/${trip.id}/balances`, [version]);
+  const balances = data?.balances ?? null;
 
   if (error) return <div className="error">{error}</div>;
   if (!balances) return <p className="muted">Loading…</p>;

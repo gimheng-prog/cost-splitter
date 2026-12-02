@@ -6,6 +6,8 @@
     "moduleResolution": "Bundler",
     "types": ["@cloudflare/workers-types", "node"],
     "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
     "noEmit": true,
     "skipLibCheck": true
   },

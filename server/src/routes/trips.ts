@@ -16,13 +16,21 @@ function optionalDate(value: unknown, label: string): string | null {
   return s;
 }
 
-function tripMembers(db: D1Database, tripId: number) {
-  return all<{ id: number; name: string; email: string; joined_at: string }>(
+/**
+ * Lists trip members. Emails are included only for the trip owner (who manages membership)
+ * and for the viewer's own row. Other members see names only.
+ */
+async function tripMembers(db: D1Database, tripId: number, viewerId: number, ownerId: number) {
+  const rows = await all<{ id: number; name: string; email: string; joined_at: string }>(
     db,
     `SELECT u.id, u.name, u.email, tm.joined_at
        FROM trip_members tm JOIN users u ON u.id = tm.user_id
       WHERE tm.trip_id = ? ORDER BY tm.id`,
     tripId,
+  );
+  const canSeeEmails = viewerId === ownerId;
+  return rows.map(({ email, ...member }) =>
+    canSeeEmails || member.id === viewerId ? { ...member, email } : member,
   );
 }
 
@@ -42,7 +50,7 @@ async function tripDetail(db: D1Database, tripId: number, userId: number) {
     currency: t.currency,
     ownerId: t.owner_id,
     totalSpend: fromCents(total!.total),
-    members: await tripMembers(db, tripId),
+    members: await tripMembers(db, tripId, userId, t.owner_id),
   };
 }
 
@@ -112,7 +120,7 @@ tripRoutes.post('/:id/members', async (c) => {
     if (isUniqueViolation(err)) throw new HttpError(409, 'That person is already a member');
     throw err;
   }
-  return c.json({ members: await tripMembers(db, trip.id) }, 201);
+  return c.json({ members: await tripMembers(db, trip.id, c.get('user').id, trip.owner_id) }, 201);
 });
 
 tripRoutes.delete('/:id/members/:userId', async (c) => {
@@ -136,5 +144,5 @@ tripRoutes.delete('/:id/members/:userId', async (c) => {
   if (used) throw new HttpError(409, 'This member is part of existing expenses or settlements and cannot be removed');
   const del = await run(db, 'DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?', trip.id, userId);
   if (!del.meta.changes) throw notFound('That user is not a member of this trip');
-  return c.json({ members: await tripMembers(db, trip.id) });
+  return c.json({ members: await tripMembers(db, trip.id, c.get('user').id, trip.owner_id) });
 });

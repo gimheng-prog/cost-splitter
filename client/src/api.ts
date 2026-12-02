@@ -3,7 +3,11 @@ export interface User {
   name: string;
   email: string;
 }
-export interface Member extends User {
+/** Emails are only sent to the trip owner and for the viewer's own row, so `email` is optional. */
+export interface Member {
+  id: number;
+  name: string;
+  email?: string;
   joined_at: string;
 }
 export interface TripSummary {
@@ -63,7 +67,7 @@ export interface SettlementResponse {
     pays: { toUserId: number; toName: string; amount: string }[];
     receives: { fromUserId: number; fromName: string; amount: string }[];
   }[];
-  history: (Transfer & { id: number; settledAt: string })[];
+  history: (Transfer & { id: number; settledAt: string; createdBy: number | null })[];
 }
 
 export const CATEGORIES = ['Food', 'Transport', 'Accommodation', 'Activities', 'Shopping', 'Other'] as const;

@@ -13,7 +13,7 @@ interface Props {
   onSaved: () => void;
 }
 
-const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
+const MAX_RAW_PHOTO_BYTES = 25 * 1024 * 1024;
 const today = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -41,6 +41,9 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
   );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Compared with the form as first opened, so Modal can confirm before discarding changes.
+  const snapshot = JSON.stringify([description, amount, payerId, expenseDate, category, receipt?.name, removeReceipt, participants, splitMode, shares]);
+  const [initialSnapshot] = useState(snapshot);
 
   const total = Number(amount) || 0;
   const customSum = useMemo(
@@ -64,8 +67,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
       e.target.value = '';
       return;
     }
-    if (f && f.size > MAX_RECEIPT_BYTES) {
-      setError('Receipt must be 5 MB or smaller');
+    if (f && f.size > MAX_RAW_PHOTO_BYTES) {
+      setError('Photo must be 25 MB or smaller');
       e.target.value = '';
       return;
     }
@@ -109,7 +112,7 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
   const equalShare = participants.length ? total / participants.length : 0;
 
   return (
-    <Modal title={expense ? 'Edit expense' : 'Add expense'} onClose={onClose}>
+    <Modal title={expense ? 'Edit expense' : 'Add expense'} onClose={onClose} dirty={snapshot !== initialSnapshot}>
       <form className="form" onSubmit={submit}>
         <label>
           Item description
@@ -161,8 +164,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
         </div>
 
         <label>
-          Receipt photo (JPG/PNG, up to 5 MB)
-          <input type="file" accept="image/jpeg,image/png" capture="environment" onChange={onFile} />
+          <span>Receipt photo (JPG or PNG). Large photos are shrunk automatically before upload.</span>
+          <input type="file" accept="image/jpeg,image/png" onChange={onFile} />
         </label>
         {expense?.receiptUrl && !receipt && (
           <label className="check">

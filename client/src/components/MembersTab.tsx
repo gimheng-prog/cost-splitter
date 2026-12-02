@@ -5,7 +5,7 @@ interface Props {
   trip: Trip;
   isOwner: boolean;
   onChange: () => void;
-  onDeleteTrip: () => void;
+  onDeleteTrip: () => Promise<void>;
 }
 
 export function MembersTab({ trip, isOwner, onChange, onDeleteTrip }: Props) {
@@ -25,6 +25,15 @@ export function MembersTab({ trip, isOwner, onChange, onDeleteTrip }: Props) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function deleteTrip() {
+    setError('');
+    try {
+      await onDeleteTrip();
+    } catch (err) {
+      setError((err as Error).message);
     }
   }
 
@@ -51,7 +60,7 @@ export function MembersTab({ trip, isOwner, onChange, onDeleteTrip }: Props) {
               <span>
                 {m.name} {m.id === trip.ownerId && <span className="badge">Owner</span>}
               </span>
-              <span className="muted small">{m.email}</span>
+              {m.email && <span className="muted small">{m.email}</span>}
             </span>
             {isOwner && m.id !== trip.ownerId && (
               <button className="link-btn danger-text" onClick={() => remove(m.id, m.name)}>
@@ -78,7 +87,7 @@ export function MembersTab({ trip, isOwner, onChange, onDeleteTrip }: Props) {
             </button>
           </form>
           <p className="muted small">Friends need to register first, then add them by their email.</p>
-          <button className="btn danger" onClick={onDeleteTrip}>
+          <button className="btn danger" onClick={deleteTrip}>
             Delete trip
           </button>
         </>

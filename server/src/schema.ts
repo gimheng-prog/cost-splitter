@@ -68,7 +68,54 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
       'CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     ],
   },
+  {
+    name: '0002_login_throttle',
+    statements: [
+      // Fixed-window counters for login and register throttling. One row per scope, e.g. "email:a@b.c".
+      `CREATE TABLE IF NOT EXISTS rate_limits (
+        scope        TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        hits         INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
+
+/**
+ * Columns added after the first release. SQLite has no ADD COLUMN IF NOT EXISTS, so these are checked
+ * against PRAGMA table_info and added only when missing. Runs on every startup, so it works for new and
+ * existing databases alike.
+ */
+const ADDED_COLUMNS: { column: string; tableInfo: string; alter: string }[] = [
+  // Bumped on logout. A JWT is valid only while its `tv` claim matches this value.
+  {
+    column: 'token_version',
+    tableInfo: 'PRAGMA table_info(users)',
+    alter: 'ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0',
+  },
+  // Who recorded a payment. Null for payments recorded before this column existed.
+  {
+    column: 'created_by',
+    tableInfo: 'PRAGMA table_info(settlements)',
+    alter: 'ALTER TABLE settlements ADD COLUMN created_by INTEGER REFERENCES users(id)',
+  },
+];
+
+async function ensureColumns(db: D1Database): Promise<void> {
+  // Fixed SQL strings only: nothing here is built from input. The columns are independent, so they run in parallel.
+  await Promise.all(
+    ADDED_COLUMNS.map(async ({ column, tableInfo, alter }) => {
+      const info = await db.prepare(tableInfo).all<{ name: string }>();
+      if (info.results.some((c) => c.name === column)) return;
+      try {
+        await db.prepare(alter).run();
+      } catch (err) {
+        // Another Worker instance may have added it between the check and the ALTER.
+        if (!/duplicate column/i.test(String((err as Error)?.message ?? err))) throw err;
+      }
+    }),
+  );
+}
 
 const ready = new WeakMap<D1Database, Promise<void>>();
 
@@ -86,6 +133,7 @@ async function applyMigrations(db: D1Database): Promise<void> {
       db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)').bind(m.name),
     ]);
   }
+  await ensureColumns(db);
 }
 
 /** Runs migrations once per database per Worker instance. */

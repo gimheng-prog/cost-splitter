@@ -1,10 +1,13 @@
 /**
  * Phone photos are often 3-5 MB. The server stores receipts in the database, which takes up to
  * about 1.4 MB per image, so photos are resized and re-encoded as JPEG in the browser first.
- * Small images are sent as they are.
+ *
+ * Every photo is re-encoded, including small ones. Decoding and re-encoding through a canvas drops
+ * all metadata (EXIF, GPS, device model, timestamps), and other trip members can download receipts,
+ * so privacy wins over keeping the original bytes. Non-photo types are returned unchanged.
  */
 const UPLOAD_LIMIT = 1_400_000;
-const KEEP_AS_IS = 900_000;
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ATTEMPTS: [maxSide: number, quality: number][] = [
   [1800, 0.85],
   [1400, 0.75],
@@ -31,8 +34,13 @@ async function loadImage(file: File): Promise<ImageBitmap | HTMLImageElement> {
 }
 
 export async function shrinkImage(file: File): Promise<File> {
-  if (file.size <= KEEP_AS_IS) return file;
-  const img = await loadImage(file);
+  if (!PHOTO_TYPES.has(file.type)) return file;
+  let img: ImageBitmap | HTMLImageElement;
+  try {
+    img = await loadImage(file);
+  } catch {
+    throw new Error('This photo could not be read. Please try a different one.');
+  }
   const width = img.width;
   const height = img.height;
   for (const [maxSide, quality] of ATTEMPTS) {

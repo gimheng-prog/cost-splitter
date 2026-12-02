@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
 import { assertMember, loadTripForMember, parseId, tripMemberIds } from '../access.js';
 import { readBody } from '../body.js';
-import { all, first } from '../db.js';
-import { badRequest, forbidden } from '../errors.js';
+import { all, first, run } from '../db.js';
+import { badRequest, forbidden, notFound } from '../errors.js';
 import { fromCents, isValidAmount, toCents } from '../money.js';
 import { computeBalances, computeSettlement } from '../settlement.js';
 import type { AppEnv } from '../types.js';
@@ -18,6 +18,7 @@ interface SettlementRow {
   settled_at: string;
   from_name: string;
   to_name: string;
+  created_by: number | null;
 }
 
 interface SettlementInsertRow {
@@ -26,6 +27,7 @@ interface SettlementInsertRow {
   toUserId: number;
   amountCents: number;
   settledAt: string;
+  createdBy: number;
 }
 
 /**
@@ -57,7 +59,7 @@ async function tripLedger(db: D1Database, tripId: number) {
     ),
     all<SettlementRow>(
       db,
-      `SELECT s.id, s.from_user_id, s.to_user_id, s.amount_cents, s.settled_at,
+      `SELECT s.id, s.from_user_id, s.to_user_id, s.amount_cents, s.settled_at, s.created_by,
               fu.name AS from_name, tu.name AS to_name
          FROM settlements s JOIN users fu ON fu.id = s.from_user_id JOIN users tu ON tu.id = s.to_user_id
         WHERE s.trip_id = ? ORDER BY s.settled_at DESC, s.id DESC`,
@@ -132,6 +134,7 @@ balanceRoutes.get('/settlement', async (c) => {
       toName: s.to_name,
       amount: fromCents(s.amount_cents),
       settledAt: s.settled_at,
+      createdBy: s.created_by,
     })),
   });
 });
@@ -158,14 +161,16 @@ balanceRoutes.post('/settlements', async (c) => {
   // ?1 = trip, ?2 = payer, ?3 = recipient, ?4 = amount.
   const row = await first<SettlementInsertRow>(
     db,
-    `INSERT INTO settlements (trip_id, from_user_id, to_user_id, amount_cents)
-     SELECT ?1, ?2, ?3, ?4
+    `INSERT INTO settlements (trip_id, from_user_id, to_user_id, amount_cents, created_by)
+     SELECT ?1, ?2, ?3, ?4, ?5
       WHERE ?4 <= -${netSql('?2')} AND ?4 <= ${netSql('?3')}
-     RETURNING id, from_user_id AS fromUserId, to_user_id AS toUserId, amount_cents AS amountCents, settled_at AS settledAt`,
+     RETURNING id, from_user_id AS fromUserId, to_user_id AS toUserId, amount_cents AS amountCents,
+               settled_at AS settledAt, created_by AS createdBy`,
     trip.id,
     fromUserId,
     toUserId,
     paidCents,
+    userId,
   );
   if (!row) {
     // Nothing was inserted, so look up the reason for the error message.
@@ -178,4 +183,27 @@ balanceRoutes.post('/settlements', async (c) => {
   }
   const { amountCents, ...rest } = row;
   return c.json({ settlement: { ...rest, amount: fromCents(amountCents) } }, 201);
+});
+
+/**
+ * Undo a recorded payment. Allowed for the person who recorded it, the payer, the payee and the trip owner.
+ */
+balanceRoutes.delete('/settlements/:settlementId', async (c) => {
+  const db = c.env.DB;
+  const userId = c.get('user').id;
+  const trip = await loadTripForMember(db, parseId(c.req.param('id')), userId);
+  const settlementId = parseId(c.req.param('settlementId'));
+  const s = await first<{ from_user_id: number; to_user_id: number; created_by: number | null }>(
+    db,
+    'SELECT from_user_id, to_user_id, created_by FROM settlements WHERE id = ? AND trip_id = ?',
+    settlementId,
+    trip.id,
+  );
+  if (!s) throw notFound('Payment not found');
+  const allowed = [s.created_by, s.from_user_id, s.to_user_id, trip.owner_id].includes(userId);
+  if (!allowed) {
+    throw forbidden('Only the payer, the recipient, the person who recorded it or the trip owner can undo this payment');
+  }
+  await run(db, 'DELETE FROM settlements WHERE id = ? AND trip_id = ?', settlementId, trip.id);
+  return c.json({ ok: true });
 });

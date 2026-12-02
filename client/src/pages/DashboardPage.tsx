@@ -1,19 +1,13 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { api, money, type Trip, type TripSummary } from '../api';
 import { Modal } from '../components/Modal';
+import { useApi } from '../useApi';
 
 export function DashboardPage() {
-  const [trips, setTrips] = useState<TripSummary[] | null>(null);
-  const [error, setError] = useState('');
+  const { data, error } = useApi<{ trips: TripSummary[] }>('/api/trips');
+  const trips = data?.trips ?? null;
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    api
-      .get<{ trips: TripSummary[] }>('/api/trips')
-      .then((r) => setTrips(r.trips))
-      .catch((e) => setError(e.message));
-  }, []);
 
   return (
     <>
@@ -62,6 +56,7 @@ function formatRange(start: string | null, end: string | null) {
 function CreateTripModal({ onClose }: { onClose: () => void }) {
   const navigate = useNavigate();
   const [form, setForm] = useState({ name: '', description: '', startDate: '', endDate: '', currency: 'SGD' });
+  const [initialForm] = useState(() => JSON.stringify(form));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -81,7 +76,7 @@ function CreateTripModal({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Modal title="Create trip" onClose={onClose}>
+    <Modal title="Create trip" onClose={onClose} dirty={JSON.stringify(form) !== initialForm}>
       <form className="form" onSubmit={submit}>
         <label>
           Trip name

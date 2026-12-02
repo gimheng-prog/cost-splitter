@@ -32,9 +32,13 @@ function jwtSecret(c: Context<AppEnv>): Promise<string> {
   return p;
 }
 
-export async function issueToken(c: Context<AppEnv>, userId: number) {
+/**
+ * Sets the session cookie. The token carries the user's token_version (`tv`). Logout bumps the stored
+ * version, which makes every token issued before that point invalid.
+ */
+export async function issueToken(c: Context<AppEnv>, userId: number, tokenVersion = 0) {
   const now = Math.floor(Date.now() / 1000);
-  const token = await sign({ sub: userId, iat: now, exp: now + MAX_AGE }, await jwtSecret(c), 'HS256');
+  const token = await sign({ sub: userId, tv: tokenVersion, iat: now, exp: now + MAX_AGE }, await jwtSecret(c), 'HS256');
   setCookie(c, COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'Lax',
@@ -44,7 +48,25 @@ export async function issueToken(c: Context<AppEnv>, userId: number) {
   });
 }
 
-export function clearToken(c: Context<AppEnv>) {
+/**
+ * Logout. Bumps the user's token_version so the current token, and any copy of it, stops working
+ * on every device, then clears the cookie. A missing, invalid or already-revoked token only clears the cookie.
+ */
+export async function revokeTokens(c: Context<AppEnv>) {
+  const token = getCookie(c, COOKIE_NAME);
+  if (token) {
+    try {
+      const payload = await verify(token, await jwtSecret(c), 'HS256');
+      await run(
+        c.env.DB,
+        'UPDATE users SET token_version = token_version + 1 WHERE id = ? AND token_version = ?',
+        Number(payload.sub),
+        Number(payload.tv ?? 0),
+      );
+    } catch {
+      // Not a live token, so there is nothing to revoke.
+    }
+  }
   deleteCookie(c, COOKIE_NAME, { path: '/' });
 }
 
@@ -52,14 +74,23 @@ export async function requireAuth(c: Context<AppEnv>, next: Next) {
   const token = getCookie(c, COOKIE_NAME);
   if (!token) throw new HttpError(401, 'Please log in');
   let sub: number;
+  let tv: number;
   try {
     const payload = await verify(token, await jwtSecret(c), 'HS256');
     sub = Number(payload.sub);
+    // Tokens issued before token_version existed have no `tv` claim and count as version 0.
+    tv = Number(payload.tv ?? 0);
   } catch {
     throw new HttpError(401, 'Your session has expired, please log in again');
   }
-  const user = await first<AuthUser>(c.env.DB, 'SELECT id, name, email FROM users WHERE id = ?', sub);
-  if (!user) throw new HttpError(401, 'Please log in');
+  const row = await first<AuthUser & { token_version: number }>(
+    c.env.DB,
+    'SELECT id, name, email, token_version FROM users WHERE id = ?',
+    sub,
+  );
+  if (!row) throw new HttpError(401, 'Please log in');
+  if (row.token_version !== tv) throw new HttpError(401, 'Your session has expired, please log in again');
+  const user: AuthUser = { id: row.id, name: row.name, email: row.email };
   c.set('user', user);
   await next();
 }
