@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { assertMember, loadTripForMember, parseId, tripMemberIds } from '../access.js';
 import { type Body, readBody } from '../body.js';
 import { all, first, run } from '../db.js';
+import { isValidIsoDate } from '../dates.js';
 import { badRequest, forbidden, HttpError, notFound } from '../errors.js';
 import { equalSplit, fromCents, isValidAmount, percentSplit, reconcileShares, toCents } from '../money.js';
 import type { AppEnv } from '../types.js';
@@ -30,6 +31,25 @@ function parseJsonField<T>(value: unknown, label: string): T | undefined {
   }
 }
 
+/**
+ * Reads one custom share from the request. Only numbers and numeric strings are accepted (not null,
+ * booleans or arrays, which JavaScript would silently coerce). Amount shares have at most 2 decimals.
+ */
+function parseShare(value: unknown, splitMode: string): number {
+  if (value === undefined || value === '') throw badRequest('Enter a share for every selected participant');
+  if (typeof value !== 'number' && typeof value !== 'string') throw badRequest('Each share must be a number');
+  const s = value.toString().trim();
+  if (s === '') throw badRequest('Enter a share for every selected participant');
+  if (splitMode === 'amount') {
+    if (!/^\d+(\.\d{1,2})?$/.test(s)) {
+      throw badRequest('Each amount must be a positive number with at most 2 decimal places');
+    }
+  } else if (!/^\d+(\.\d+)?$/.test(s)) {
+    throw badRequest('Each percentage must be a non-negative number');
+  }
+  return Number(s);
+}
+
 interface ParsedExpense {
   description: string;
   amountCents: number;
@@ -54,9 +74,7 @@ function parseExpenseBody(body: Body, memberIds: number[], userId: number): Pars
   if (!(CATEGORIES as readonly string[]).includes(category)) throw badRequest('Please choose a valid category');
 
   const expenseDate = body.expenseDate ? String(body.expenseDate) : new Date().toISOString().slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(expenseDate) || Number.isNaN(Date.parse(expenseDate))) {
-    throw badRequest('Date must be a valid date');
-  }
+  if (!isValidIsoDate(expenseDate)) throw badRequest('Date must be a valid date');
 
   const participants = parseJsonField<unknown[]>(body.participants, 'Participants') ?? memberIds;
   if (!Array.isArray(participants)) throw badRequest('Participants must be a list');
@@ -70,13 +88,7 @@ function parseExpenseBody(body: Body, memberIds: number[], userId: number): Pars
     cents = equalSplit(amountCents, participantIds.length);
   } else if (splitMode === 'amount' || splitMode === 'percent') {
     const raw = parseJsonField<Record<string, unknown>>(body.shares, 'Shares') ?? {};
-    const values = participantIds.map((id) => {
-      const v = raw[String(id)];
-      if (v === undefined || v === '' || Number.isNaN(Number(v))) {
-        throw badRequest('Enter a share for every selected participant');
-      }
-      return Number(v);
-    });
+    const values = participantIds.map((id) => parseShare(raw[String(id)], splitMode));
     if (splitMode === 'amount') {
       cents = reconcileShares(amountCents, values.map(toCents));
       if (!cents) throw badRequest('Custom amounts must add up to the expense total');

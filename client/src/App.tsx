@@ -15,6 +15,13 @@ function RequireAuth({ children }: { children: ReactNode }) {
 
 function Header() {
   const { user, logout } = useAuth();
+  async function handleLogout() {
+    try {
+      await logout();
+    } catch {
+      alert('Could not log out. Please try again.');
+    }
+  }
   return (
     <header className="app-header">
       <Link to="/" className="brand">
@@ -26,7 +33,7 @@ function Header() {
             {user.name.slice(0, 1).toUpperCase()}
           </span>
           <span className="header-name">{user.name}</span>
-          <button className="link-btn" onClick={logout}>
+          <button className="link-btn" onClick={handleLogout}>
             Log out
           </button>
         </div>

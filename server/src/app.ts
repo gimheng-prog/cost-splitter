@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { type Context, type ErrorHandler, Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { requireAuth } from './auth.js';
 import { HttpError } from './errors.js';
 import { authRoutes } from './routes/auth.js';
@@ -7,6 +8,19 @@ import { expenseRoutes, tripExpenseRoutes } from './routes/expenses.js';
 import { tripRoutes } from './routes/trips.js';
 import { ensureMigrated } from './schema.js';
 import type { AppEnv } from './types.js';
+
+/**
+ * Maps errors to responses. Our own HttpErrors and Hono's HTTPExceptions (such as a 400 or 413
+ * from the framework) keep their status. Anything else is a real server bug and becomes a 500.
+ */
+export const onApiError: ErrorHandler<AppEnv> = (err: Error, c: Context<AppEnv>) => {
+  if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
+  if (err instanceof HTTPException) {
+    return c.json({ error: err.message || 'Bad request' }, err.status);
+  }
+  console.error(err);
+  return c.json({ error: 'Something went wrong' }, 500);
+};
 
 export function createApp() {
   const api = new Hono<AppEnv>();
@@ -22,11 +36,7 @@ export function createApp() {
   api.route('/trips/:id', balanceRoutes);
   api.route('/expenses', expenseRoutes);
   api.notFound((c) => c.json({ error: 'Not found' }, 404));
-  api.onError((err, c) => {
-    if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
-    console.error(err);
-    return c.json({ error: 'Something went wrong' }, 500);
-  });
+  api.onError(onApiError);
 
   const app = new Hono<AppEnv>();
   app.route('/api', api);

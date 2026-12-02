@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { assertMember, loadTripForMember, parseId, tripMemberIds } from '../access.js';
 import { readBody } from '../body.js';
 import { all, first } from '../db.js';
-import { badRequest } from '../errors.js';
+import { badRequest, forbidden } from '../errors.js';
 import { fromCents, isValidAmount, toCents } from '../money.js';
 import { computeBalances, computeSettlement } from '../settlement.js';
 import type { AppEnv } from '../types.js';
@@ -118,7 +118,8 @@ balanceRoutes.get('/settlement', async (c) => {
 
 balanceRoutes.post('/settlements', async (c) => {
   const db = c.env.DB;
-  const trip = await loadTripForMember(db, parseId(c.req.param('id')), c.get('user').id);
+  const userId = c.get('user').id;
+  const trip = await loadTripForMember(db, parseId(c.req.param('id')), userId);
   const memberIds = await tripMemberIds(db, trip.id);
   const body = await readBody(c);
   const fromUserId = Number(body.fromUserId);
@@ -126,7 +127,22 @@ balanceRoutes.post('/settlements', async (c) => {
   assertMember(memberIds, fromUserId, 'The payer');
   assertMember(memberIds, toUserId, 'The recipient');
   if (fromUserId === toUserId) throw badRequest('A person cannot pay themselves');
+  if (fromUserId !== userId && toUserId !== userId) {
+    throw forbidden('Only the person paying or the person receiving the payment can record it');
+  }
   if (!isValidAmount(body.amount)) throw badRequest('Amount must be greater than 0 with at most 2 decimal places');
+  const paidCents = toCents(String(body.amount));
+
+  // The payment can't exceed what the payer still owes or what the recipient is still owed.
+  const { balances } = await tripLedger(db, trip.id);
+  const net = (id: number) => balances.find((b) => b.userId === id)?.netCents ?? 0;
+  if (net(fromUserId) >= 0) throw badRequest('The payer does not owe anyone on this trip');
+  if (net(toUserId) <= 0) throw badRequest('The recipient is not owed money on this trip');
+  const outstanding = Math.min(-net(fromUserId), net(toUserId));
+  if (paidCents > outstanding) {
+    throw badRequest(`Amount is more than the outstanding balance of ${fromCents(outstanding)}`);
+  }
+
   const row = await first<{ id: number; fromUserId: number; toUserId: number; amountCents: number; settledAt: string }>(
     db,
     `INSERT INTO settlements (trip_id, from_user_id, to_user_id, amount_cents) VALUES (?, ?, ?, ?)
@@ -134,7 +150,7 @@ balanceRoutes.post('/settlements', async (c) => {
     trip.id,
     fromUserId,
     toUserId,
-    toCents(String(body.amount)),
+    paidCents,
   );
   const { amountCents, ...rest } = row!;
   return c.json({ settlement: { ...rest, amount: fromCents(amountCents) } }, 201);
