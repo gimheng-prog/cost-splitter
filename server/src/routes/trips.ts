@@ -3,16 +3,16 @@ import { loadTripForMember, parseId, requireOwner } from '../access.js';
 import { readBody } from '../body.js';
 import { all, first, run } from '../db.js';
 import { badRequest, HttpError, isUniqueViolation, notFound } from '../errors.js';
+import { isValidIsoDate } from '../dates.js';
 import { fromCents } from '../money.js';
 import type { AppEnv } from '../types.js';
 
 export const tripRoutes = new Hono<AppEnv>();
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function optionalDate(value: unknown, label: string): string | null {
   if (value === undefined || value === null || value === '') return null;
   const s = String(value);
-  if (!DATE_RE.test(s) || Number.isNaN(Date.parse(s))) throw badRequest(`${label} must be a valid date`);
+  if (!isValidIsoDate(s)) throw badRequest(`${label} must be a valid date`);
   return s;
 }
 

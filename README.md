@@ -42,7 +42,9 @@ Seeded users: `alice@example.com`, `bob@example.com`, `charlie@example.com`, all
 npm test
 ```
 
-- `server/tests/settlement.test.ts`: money helpers, splits, and the greedy settlement algorithm, including a randomized check that every ledger settles to exactly zero in at most n−1 transfers.
+- `server/tests/settlement.test.ts`: money helpers, splits, and settlement. Settlement is checked against a brute-force minimum on random small ledgers, and random ledgers must settle to exactly zero.
+- `server/tests/rules.test.ts`: payment rules, calendar dates, custom share values, malformed request bodies, error status codes, and the signing-secret retry.
+- `server/tests/dates.test.ts`: calendar date validation (rejects dates like 2026-02-30).
 - `server/tests/acceptance.test.ts`: the section 8 acceptance flow driven through the real REST API and a local D1 database from Miniflare (register, create trip, add members, add expenses including a receipt upload, balances, settlement, mark as paid), plus permission and validation rules, and receipt storage (replace, remove, size limits, cascade on trip delete).
 
 ## Acceptance scenario (Bangkok 2026)
@@ -69,9 +71,10 @@ Manual check: run `npm run seed`, log in as Alice, open Bangkok 2026, and look a
 
 - All arithmetic is in integer cents, so there is no floating-point drift.
 - **Equal split:** leftover cents go to the first participants (e.g. $10 / 3 = 3.34, 3.33, 3.33).
-- **Custom split** by amount or percentage: must add up to the total within ±$0.01, and the largest share absorbs the difference.
+- **Custom split by amount:** must add up to the total within ±$0.01, and the largest share absorbs the difference. Each amount has at most 2 decimal places.
+- **Custom split by percentage:** percentages must add up to exactly 100. Each share is rounded to whole cents so the shares add up to the total, and each share is within one cent of its exact value (the leftover cents go to the shares that lost the most in rounding).
 - **Net balance** = paid − share + payments sent − payments received (recorded settlements).
-- **Settlement:** repeatedly match the largest creditor with the largest debtor and transfer min(credit, debt). Because it works in cents, every transfer is exact to 2dp and the books always balance, with no remainder to absorb. It is recomputed on every request, so it is correct at any point in the trip.
+- **Settlement:** the fewest transfers possible. People with a non-zero balance are split into the largest number of groups that each net to zero, and each group is settled on its own (a group of k people needs k−1 transfers). This search is exact for up to 8 people with a non-zero balance. For larger groups it falls back to greedy matching (largest creditor with largest debtor), which still balances exactly but may need more transfers than the minimum. Because it works in cents, every transfer is exact to 2dp. It is recomputed on every request, so it is correct at any point in the trip.
 
 ## API
 
@@ -89,6 +92,8 @@ GET    /api/trips/:id/balances
 GET    /api/trips/:id/settlement                (transfers, per-member pays/receives, history)
 POST   /api/trips/:id/settlements               (mark a transfer as paid)
 ```
+
+Recording a payment (`POST /settlements`, body `fromUserId`, `toUserId`, `amount`) needs the logged-in user to be the payer or the payee (403 otherwise). The payer must owe money on the trip, the recipient must be owed money, and the amount can't be more than the smaller of those two balances (400 otherwise).
 
 Expense body fields: `description`, `amount`, `payerId`, `expenseDate`, `category`, `participants` (array of user ids), `splitMode` (`equal` | `amount` | `percent`), `shares` (`{ userId: value }` for custom splits). In multipart requests, `participants` and `shares` are JSON strings.
 

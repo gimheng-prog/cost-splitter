@@ -22,7 +22,11 @@ function jwtSecret(c: Context<AppEnv>): Promise<string> {
   if (c.env.JWT_SECRET) return Promise.resolve(c.env.JWT_SECRET);
   let p = secrets.get(c.env.DB);
   if (!p) {
-    p = loadOrCreateSecret(c.env.DB);
+    // If the lookup fails, forget it so the next request retries instead of reusing the failure.
+    p = loadOrCreateSecret(c.env.DB).catch((err) => {
+      secrets.delete(c.env.DB);
+      throw err;
+    });
     secrets.set(c.env.DB, p);
   }
   return p;

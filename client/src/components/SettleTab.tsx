@@ -4,6 +4,8 @@ import { api, money, type SettlementResponse, type Transfer, type Trip } from '.
 export function SettleTab({ trip, version, onChange }: { trip: Trip; version: number; onChange: () => void }) {
   const [data, setData] = useState<SettlementResponse | null>(null);
   const [error, setError] = useState('');
+  // A failed "Mark as paid" shows here, so the list of transfers stays on screen.
+  const [actionError, setActionError] = useState('');
   const [busyKey, setBusyKey] = useState('');
 
   useEffect(() => {
@@ -17,6 +19,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
     if (!confirm(`Record that ${t.fromName} paid ${t.toName} ${money(t.amount, trip.currency)}?`)) return;
     const key = `${t.fromUserId}-${t.toUserId}`;
     setBusyKey(key);
+    setActionError('');
     try {
       await api.post(`/api/trips/${trip.id}/settlements`, {
         fromUserId: t.fromUserId,
@@ -25,7 +28,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
       });
       onChange();
     } catch (e) {
-      setError((e as Error).message);
+      setActionError((e as Error).message);
     } finally {
       setBusyKey('');
     }
@@ -37,6 +40,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
 
   return (
     <>
+      {actionError && <div className="error">{actionError}</div>}
       <h3>Who pays whom</h3>
       {data.transfers.length === 0 ? (
         <div className="card empty">

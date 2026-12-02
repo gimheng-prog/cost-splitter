@@ -49,6 +49,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
   );
   const target = splitMode === 'percent' ? 100 : total;
   const remaining = Math.round((target - customSum) * 100) / 100;
+  // Percentages must sum to exactly 100 (the server allows only floating-point noise); amounts within a cent.
+  const balanced = splitMode === 'percent' ? Math.abs(100 - customSum) < 1e-9 : Math.abs(remaining) <= 0.01;
 
   function toggle(id: number) {
     setParticipants((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
@@ -77,7 +79,7 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
       return setError('Amount must be greater than 0 with at most 2 decimal places');
     }
     if (participants.length === 0) return setError('Pick at least one person to share this cost');
-    if (splitMode !== 'equal' && Math.abs(remaining) > 0.01) {
+    if (splitMode !== 'equal' && !balanced) {
       return setError(splitMode === 'percent' ? 'Percentages must add up to 100%' : 'Custom amounts must add up to the total');
     }
     const fd = new FormData();
@@ -177,7 +179,13 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
                 type="button"
                 key={m}
                 className={splitMode === m ? 'active' : ''}
-                onClick={() => setSplitMode(m)}
+                onClick={() => {
+                  // Shares mean different things per mode (amount vs percent), so start clean on a change.
+                  if (m !== splitMode) {
+                    setSplitMode(m);
+                    setShares({});
+                  }
+                }}
               >
                 {m === 'equal' ? 'Equally' : m === 'amount' ? 'By amount' : 'By %'}
               </button>
@@ -201,7 +209,10 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
                       inputMode="decimal"
                       aria-label={`Share for ${m.name}`}
                       value={shares[m.id] ?? ''}
-                      onChange={(e) => setShares({ ...shares, [m.id]: e.target.value })}
+                      onChange={(e) => {
+                        const value = e.target.value;
+                        setShares((prev) => ({ ...prev, [m.id]: value }));
+                      }}
                       placeholder={splitMode === 'percent' ? '%' : '0.00'}
                     />
                   )}
@@ -210,8 +221,8 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
             })}
           </ul>
           {splitMode !== 'equal' && (
-            <p className={Math.abs(remaining) > 0.01 ? 'error small' : 'muted small'}>
-              {Math.abs(remaining) <= 0.01
+            <p className={balanced ? 'muted small' : 'error small'}>
+              {balanced
                 ? 'Adds up correctly.'
                 : splitMode === 'percent'
                   ? `${remaining > 0 ? remaining + '% left' : -remaining + '% over'}`

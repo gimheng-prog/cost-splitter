@@ -42,21 +42,24 @@ export function reconcileShares(totalCents: number, shares: number[]): number[] 
   return result;
 }
 
-/** Convert percentages (summing to 100) into cent shares that sum exactly to the total. */
+/** Percentages must sum to exactly 100, allowing only floating-point noise. */
+const PERCENT_EPSILON = 1e-9;
+
+/**
+ * Convert percentages (which must sum to exactly 100) into whole-cent shares that add up to the total.
+ * Each share is the exact amount rounded down to a cent, and the leftover cents go to the shares that
+ * lost the most in rounding (largest remainder). So every share is within one cent of its exact value.
+ */
 export function percentSplit(totalCents: number, percents: number[]): number[] | null {
   if (percents.some((p) => p < 0 || !Number.isFinite(p))) return null;
   const sum = percents.reduce((a, b) => a + b, 0);
-  if (Math.abs(sum - 100) > 0.01) return null;
-  const raw = percents.map((p) => Math.round((totalCents * p) / 100));
-  return reconcileShares(totalCents, raw) ?? forceReconcile(totalCents, raw);
-}
-
-function forceReconcile(totalCents: number, shares: number[]): number[] {
-  const result = [...shares];
-  let largest = 0;
-  result.forEach((s, i) => {
-    if (s > result[largest]) largest = i;
-  });
-  result[largest] += totalCents - result.reduce((a, b) => a + b, 0);
-  return result;
+  if (Math.abs(sum - 100) > PERCENT_EPSILON) return null;
+  const exact = percents.map((p) => (totalCents * p) / 100);
+  const shares = exact.map((x) => Math.floor(x));
+  const leftover = totalCents - shares.reduce((a, b) => a + b, 0);
+  const byRemainder = exact
+    .map((_, i) => i)
+    .sort((a, b) => exact[b] - shares[b] - (exact[a] - shares[a]) || a - b);
+  for (let k = 0; k < leftover; k++) shares[byRemainder[k % byRemainder.length]] += 1;
+  return shares;
 }
