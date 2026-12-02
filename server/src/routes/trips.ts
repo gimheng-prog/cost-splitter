@@ -1,9 +1,12 @@
-import { Router } from 'express';
+import { Hono } from 'hono';
 import { loadTripForMember, parseId, requireOwner } from '../access.js';
-import { pool, withTransaction } from '../db.js';
-import { ah, badRequest, HttpError, notFound } from '../errors.js';
+import { readBody } from '../body.js';
+import { all, first, run } from '../db.js';
+import { badRequest, HttpError, isUniqueViolation, notFound } from '../errors.js';
+import { fromCents } from '../money.js';
+import type { AppEnv } from '../types.js';
 
-export const tripsRouter = Router();
+export const tripRoutes = new Hono<AppEnv>();
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function optionalDate(value: unknown, label: string): string | null {
@@ -13,63 +16,23 @@ function optionalDate(value: unknown, label: string): string | null {
   return s;
 }
 
-async function tripMembers(tripId: number) {
-  const { rows } = await pool.query(
+function tripMembers(db: D1Database, tripId: number) {
+  return all<{ id: number; name: string; email: string; joined_at: string }>(
+    db,
     `SELECT u.id, u.name, u.email, tm.joined_at
        FROM trip_members tm JOIN users u ON u.id = tm.user_id
-      WHERE tm.trip_id = $1 ORDER BY tm.joined_at, u.id`,
-    [tripId],
+      WHERE tm.trip_id = ? ORDER BY tm.id`,
+    tripId,
   );
-  return rows;
 }
 
-tripsRouter.get(
-  '/',
-  ah(async (req, res) => {
-    const { rows } = await pool.query(
-      `SELECT t.id, t.name, t.description, to_char(t.start_date, 'YYYY-MM-DD') AS "startDate",
-              to_char(t.end_date, 'YYYY-MM-DD') AS "endDate", t.currency, t.owner_id AS "ownerId",
-              COALESCE((SELECT SUM(amount) FROM expenses e WHERE e.trip_id = t.id), 0)::text AS "totalSpend",
-              (SELECT COUNT(*) FROM trip_members m WHERE m.trip_id = t.id)::int AS "memberCount"
-         FROM trips t JOIN trip_members tm ON tm.trip_id = t.id AND tm.user_id = $1
-        ORDER BY t.start_date DESC NULLS LAST, t.created_at DESC`,
-      [req.user!.id],
-    );
-    res.json({ trips: rows.map((r) => ({ ...r, totalSpend: Number(r.totalSpend).toFixed(2) })) });
-  }),
-);
-
-tripsRouter.post(
-  '/',
-  ah(async (req, res) => {
-    const name = String(req.body?.name ?? '').trim();
-    if (!name) throw badRequest('Trip name is required');
-    if (name.length > 200) throw badRequest('Trip name must be 200 characters or fewer');
-    const description = String(req.body?.description ?? '').trim() || null;
-    const startDate = optionalDate(req.body?.startDate, 'Start date');
-    const endDate = optionalDate(req.body?.endDate, 'End date');
-    if (startDate && endDate && endDate < startDate) throw badRequest('End date cannot be before start date');
-    const currency = String(req.body?.currency ?? 'SGD').trim().toUpperCase();
-    if (!/^[A-Z]{3}$/.test(currency)) throw badRequest('Currency must be a 3-letter code like SGD');
-
-    const trip = await withTransaction(async (c) => {
-      const { rows } = await c.query(
-        `INSERT INTO trips (name, description, start_date, end_date, currency, owner_id)
-         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-        [name, description, startDate, endDate, currency, req.user!.id],
-      );
-      await c.query('INSERT INTO trip_members (trip_id, user_id) VALUES ($1, $2)', [rows[0].id, req.user!.id]);
-      return rows[0];
-    });
-    res.status(201).json({ trip: await tripDetail(trip.id, req.user!.id) });
-  }),
-);
-
-async function tripDetail(tripId: number, userId: number) {
-  const t = await loadTripForMember(tripId, userId);
-  const total = await pool.query('SELECT COALESCE(SUM(amount), 0)::text AS total FROM expenses WHERE trip_id = $1', [
+async function tripDetail(db: D1Database, tripId: number, userId: number) {
+  const t = await loadTripForMember(db, tripId, userId);
+  const total = await first<{ total: number }>(
+    db,
+    'SELECT COALESCE(SUM(amount_cents), 0) AS total FROM expenses WHERE trip_id = ?',
     tripId,
-  ]);
+  );
   return {
     id: t.id,
     name: t.name,
@@ -78,69 +41,100 @@ async function tripDetail(tripId: number, userId: number) {
     endDate: t.end_date,
     currency: t.currency,
     ownerId: t.owner_id,
-    totalSpend: Number(total.rows[0].total).toFixed(2),
-    members: await tripMembers(tripId),
+    totalSpend: fromCents(total!.total),
+    members: await tripMembers(db, tripId),
   };
 }
 
-tripsRouter.get(
-  '/:id',
-  ah(async (req, res) => {
-    res.json({ trip: await tripDetail(parseId(req.params.id), req.user!.id) });
-  }),
-);
+tripRoutes.get('/', async (c) => {
+  const rows = await all<Record<string, unknown> & { totalCents: number }>(
+    c.env.DB,
+    `SELECT t.id, t.name, t.description, t.start_date AS startDate, t.end_date AS endDate, t.currency,
+            t.owner_id AS ownerId,
+            COALESCE((SELECT SUM(amount_cents) FROM expenses e WHERE e.trip_id = t.id), 0) AS totalCents,
+            (SELECT COUNT(*) FROM trip_members m WHERE m.trip_id = t.id) AS memberCount
+       FROM trips t JOIN trip_members tm ON tm.trip_id = t.id AND tm.user_id = ?
+      ORDER BY t.start_date DESC NULLS LAST, t.created_at DESC, t.id DESC`,
+    c.get('user').id,
+  );
+  return c.json({ trips: rows.map(({ totalCents, ...r }) => ({ ...r, totalSpend: fromCents(totalCents) })) });
+});
 
-tripsRouter.delete(
-  '/:id',
-  ah(async (req, res) => {
-    const trip = await loadTripForMember(parseId(req.params.id), req.user!.id);
-    requireOwner(trip, req.user!.id, 'delete the trip');
-    await pool.query('DELETE FROM trips WHERE id = $1', [trip.id]);
-    res.json({ ok: true });
-  }),
-);
+tripRoutes.post('/', async (c) => {
+  const body = await readBody(c);
+  const name = String(body.name ?? '').trim();
+  if (!name) throw badRequest('Trip name is required');
+  if (name.length > 200) throw badRequest('Trip name must be 200 characters or fewer');
+  const description = String(body.description ?? '').trim() || null;
+  const startDate = optionalDate(body.startDate, 'Start date');
+  const endDate = optionalDate(body.endDate, 'End date');
+  if (startDate && endDate && endDate < startDate) throw badRequest('End date cannot be before start date');
+  const currency = String(body.currency ?? 'SGD').trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(currency)) throw badRequest('Currency must be a 3-letter code like SGD');
 
-tripsRouter.post(
-  '/:id/members',
-  ah(async (req, res) => {
-    const trip = await loadTripForMember(parseId(req.params.id), req.user!.id);
-    requireOwner(trip, req.user!.id, 'add members');
-    const email = String(req.body?.email ?? '').trim().toLowerCase();
-    if (!email) throw badRequest('Email is required');
-    const { rows } = await pool.query('SELECT id FROM users WHERE email = $1', [email]);
-    if (!rows[0]) throw notFound('No registered user has that email. Ask them to sign up first.');
-    try {
-      await pool.query('INSERT INTO trip_members (trip_id, user_id) VALUES ($1, $2)', [trip.id, rows[0].id]);
-    } catch (err) {
-      if ((err as { code?: string }).code === '23505') throw new HttpError(409, 'That person is already a member');
-      throw err;
-    }
-    res.status(201).json({ members: await tripMembers(trip.id) });
-  }),
-);
+  const db = c.env.DB;
+  const userId = c.get('user').id;
+  // One batch = one transaction, and D1 runs writes one at a time, so MAX(id) is the trip just inserted.
+  const results = await db.batch([
+    db
+      .prepare('INSERT INTO trips (name, description, start_date, end_date, currency, owner_id) VALUES (?, ?, ?, ?, ?, ?)')
+      .bind(name, description, startDate, endDate, currency, userId),
+    db.prepare('INSERT INTO trip_members (trip_id, user_id) VALUES ((SELECT MAX(id) FROM trips), ?)').bind(userId),
+    db.prepare('SELECT MAX(id) AS id FROM trips'),
+  ]);
+  const tripId = (results[2].results[0] as { id: number }).id;
+  return c.json({ trip: await tripDetail(db, tripId, userId) }, 201);
+});
 
-tripsRouter.delete(
-  '/:id/members/:userId',
-  ah(async (req, res) => {
-    const trip = await loadTripForMember(parseId(req.params.id), req.user!.id);
-    requireOwner(trip, req.user!.id, 'remove members');
-    const userId = parseId(req.params.userId);
-    if (userId === trip.owner_id) throw badRequest('The trip owner cannot be removed');
-    const used = await pool.query(
-      `SELECT 1 FROM expenses WHERE trip_id = $1 AND payer_id = $2
-       UNION ALL
-       SELECT 1 FROM expense_participants ep JOIN expenses e ON e.id = ep.expense_id
-        WHERE e.trip_id = $1 AND ep.user_id = $2
-       UNION ALL
-       SELECT 1 FROM settlements WHERE trip_id = $1 AND (from_user_id = $2 OR to_user_id = $2)
-       LIMIT 1`,
-      [trip.id, userId],
-    );
-    if (used.rowCount) {
-      throw new HttpError(409, 'This member is part of existing expenses or settlements and cannot be removed');
-    }
-    const del = await pool.query('DELETE FROM trip_members WHERE trip_id = $1 AND user_id = $2', [trip.id, userId]);
-    if (!del.rowCount) throw notFound('That user is not a member of this trip');
-    res.json({ members: await tripMembers(trip.id) });
-  }),
-);
+tripRoutes.get('/:id', async (c) => {
+  return c.json({ trip: await tripDetail(c.env.DB, parseId(c.req.param('id')), c.get('user').id) });
+});
+
+tripRoutes.delete('/:id', async (c) => {
+  const trip = await loadTripForMember(c.env.DB, parseId(c.req.param('id')), c.get('user').id);
+  requireOwner(trip, c.get('user').id, 'delete the trip');
+  await run(c.env.DB, 'DELETE FROM trips WHERE id = ?', trip.id);
+  return c.json({ ok: true });
+});
+
+tripRoutes.post('/:id/members', async (c) => {
+  const db = c.env.DB;
+  const trip = await loadTripForMember(db, parseId(c.req.param('id')), c.get('user').id);
+  requireOwner(trip, c.get('user').id, 'add members');
+  const body = await readBody(c);
+  const email = String(body.email ?? '').trim().toLowerCase();
+  if (!email) throw badRequest('Email is required');
+  const user = await first<{ id: number }>(db, 'SELECT id FROM users WHERE email = ?', email);
+  if (!user) throw notFound('No registered user has that email. Ask them to sign up first.');
+  try {
+    await run(db, 'INSERT INTO trip_members (trip_id, user_id) VALUES (?, ?)', trip.id, user.id);
+  } catch (err) {
+    if (isUniqueViolation(err)) throw new HttpError(409, 'That person is already a member');
+    throw err;
+  }
+  return c.json({ members: await tripMembers(db, trip.id) }, 201);
+});
+
+tripRoutes.delete('/:id/members/:userId', async (c) => {
+  const db = c.env.DB;
+  const trip = await loadTripForMember(db, parseId(c.req.param('id')), c.get('user').id);
+  requireOwner(trip, c.get('user').id, 'remove members');
+  const userId = parseId(c.req.param('userId'));
+  if (userId === trip.owner_id) throw badRequest('The trip owner cannot be removed');
+  const used = await first(
+    db,
+    `SELECT 1 FROM expenses WHERE trip_id = ?1 AND payer_id = ?2
+     UNION ALL
+     SELECT 1 FROM expense_participants ep JOIN expenses e ON e.id = ep.expense_id
+      WHERE e.trip_id = ?1 AND ep.user_id = ?2
+     UNION ALL
+     SELECT 1 FROM settlements WHERE trip_id = ?1 AND (from_user_id = ?2 OR to_user_id = ?2)
+     LIMIT 1`,
+    trip.id,
+    userId,
+  );
+  if (used) throw new HttpError(409, 'This member is part of existing expenses or settlements and cannot be removed');
+  const del = await run(db, 'DELETE FROM trip_members WHERE trip_id = ? AND user_id = ?', trip.id, userId);
+  if (!del.meta.changes) throw notFound('That user is not a member of this trip');
+  return c.json({ members: await tripMembers(db, trip.id) });
+});

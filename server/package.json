@@ -3,33 +3,17 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
-    "start": "node dist/src/index.js",
-    "migrate": "tsx src/migrate.ts",
-    "seed": "tsx src/seed.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "seed": "node scripts/seed.mjs",
     "test": "vitest run"
   },
   "dependencies": {
-    "bcryptjs": "^3.0.3",
-    "cookie-parser": "^1.4.7",
-    "dotenv": "^18.0.10",
-    "express": "^5.3.0",
-    "jsonwebtoken": "^9.0.3",
-    "multer": "^2.5.0",
-    "pg": "^8.23.1"
+    "hono": "^4.13.23"
   },
   "devDependencies": {
-    "@types/bcryptjs": "^2.4.6",
-    "@types/cookie-parser": "^1.4.10",
-    "@types/express": "^5.0.6",
-    "@types/jsonwebtoken": "^9.0.10",
-    "@types/multer": "^2.3.0",
+    "@cloudflare/workers-types": "^5.20261201.1",
     "@types/node": "^26.6.11",
-    "@types/pg": "^8.23.1",
-    "@types/supertest": "^7.2.1",
-    "supertest": "^7.3.2",
-    "tsx": "^4.23.15",
+    "miniflare": "^4.20260730.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

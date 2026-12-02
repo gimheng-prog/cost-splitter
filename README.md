@@ -3,73 +3,38 @@
 A group expense tracker for trips. Friends create a trip, record expenses (who paid, what for, how much, receipt photo, who shares it) and TripSplit works out the fewest transfers to settle up: who pays how much to whom, and who receives what from whom.
 
 - **Frontend:** React + TypeScript (Vite), mobile-first with a bottom tab bar on phones
-- **Backend:** Node.js + Express 5 + TypeScript, REST/JSON
-- **Database:** PostgreSQL
-- **Auth:** email + password, bcrypt (cost 12), JWT in an httpOnly cookie
-- **Receipts:** JPG/PNG up to 5 MB, saved on disk under `server/uploads/`. Only the filename goes in the database, and files are served only to trip members.
+- **Backend:** Cloudflare Workers + [Hono](https://hono.dev) + TypeScript, REST/JSON under `/api`
+- **Database:** Cloudflare D1 (SQLite). Money is stored as integer cents.
+- **Auth:** email + password hashed with PBKDF2-SHA256 (100,000 iterations, Web Crypto), JWT in an httpOnly cookie
+- **Receipts:** JPG/PNG. The app shrinks phone photos in the browser (to about 1800 px, JPEG) before upload, and the server stores them in D1 (up to 1.4 MB each). They are served only to trip members.
 
-## Setup
+The React app is served by Workers Static Assets from the same Worker, so the whole app is one deploy on one URL.
 
-Requirements: Node 20+ and PostgreSQL 14+.
+## Hosting on Cloudflare (free plan)
 
-```bash
-npm install                       # installs both workspaces
-createdb tripsplit                # dev database
-createdb tripsplit_test           # used by the automated tests
-cp server/.env.example server/.env   # then edit as needed
-```
+Everything runs on Cloudflare's free plan: 100,000 requests a day, and a 500 MB database (thousands of trips and receipts).
 
-### Environment variables (`server/.env`)
+1. Sign up at [dash.cloudflare.com](https://dash.cloudflare.com/sign-up) (no card needed).
+2. Go to **Workers & Pages → Create → Import a repository**, connect GitHub and pick `cost-splitter`.
+3. Keep the project name **`tripsplit`**, set **Build command** to `npm run build`, leave **Deploy command** as `npx wrangler deploy`, and click **Deploy**.
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/tripsplit` | Postgres connection |
-| `JWT_SECRET` | dev-only value | **Required in production** (32+ characters), or the server will not start |
-| `PORT` | `4000` | API port |
-| `UPLOAD_DIR` | `uploads` (or `<volume>/uploads` on Railway) | Where receipt images are stored (relative to `server/`) |
-| `COOKIE_SECURE` | `false` (`true` in production) | Set `true` when served over HTTPS |
-| `TEST_DATABASE_URL` | `.../tripsplit_test` | Database the tests use (it is wiped on each run) |
+That is all. The first deploy creates the D1 database automatically, and the app creates its tables and its login-signing secret on the first request. The app is then live at `https://tripsplit.<your-subdomain>.workers.dev`. Every push to `main` redeploys it.
 
-### Migrations and seed
+Optional: set a `JWT_SECRET` secret on the Worker (**Settings → Variables and Secrets**) to choose the signing secret yourself. Changing it logs everyone out.
+
+## Local development
+
+Requirements: Node 22+.
 
 ```bash
-npm run migrate    # applies server/migrations/*.sql (also runs automatically on server start)
-npm run seed       # creates the Bangkok 2026 acceptance scenario
+npm install
+npm run dev        # Worker + local D1 on :8787, Vite on :5173 with /api proxied
+npm run seed       # after opening the app once: creates the Bangkok 2026 scenario locally
 ```
 
 Seeded users: `alice@example.com`, `bob@example.com`, `charlie@example.com`, all with password `password123`.
 
-### Run
-
-Development (API on :4000, Vite on :5173 with `/api` proxied):
-
-```bash
-npm run dev
-```
-
-Production (the API also serves the built React app):
-
-```bash
-npm run build
-npm start          # http://localhost:4000
-```
-
-## Hosting on Railway
-
-The repo includes a `Dockerfile` and `railway.json`, so Railway builds and runs the app (API plus React app in one service) with no extra setup. Rough cost: the Hobby plan at about US$5 a month, which covers a small app, its database and receipt storage.
-
-1. Sign in at [railway.com](https://railway.com) with GitHub.
-2. **New Project → Deploy from GitHub repo →** `cost-splitter`.
-3. In the project, **+ Create → Database → PostgreSQL**.
-4. Open the `cost-splitter` service → **Variables → Raw Editor**, paste and save:
-   ```
-   DATABASE_URL=${{Postgres.DATABASE_URL}}
-   JWT_SECRET=<a random string of 32+ characters>
-   ```
-5. Right-click the `cost-splitter` service → **Attach volume**, mount path `/data`. Receipts are saved there so they survive redeploys.
-6. Service **Settings → Networking → Generate Domain**. That URL is the app; open it on any phone browser.
-
-On Railway the server detects production automatically: it refuses to start without a strong `JWT_SECRET`, sets secure cookies, and stores receipts on the attached volume. Migrations run on every start. Each push to `main` redeploys. `GET /api/health` is the health check.
+`npm run build` type-checks the server and builds the React app. `npx wrangler dev` alone serves the built app and API together on :8787.
 
 ## Tests
 
@@ -78,7 +43,7 @@ npm test
 ```
 
 - `server/tests/settlement.test.ts`: money helpers, splits, and the greedy settlement algorithm, including a randomized check that every ledger settles to exactly zero in at most n−1 transfers.
-- `server/tests/acceptance.test.ts`: the section 8 acceptance flow driven through the real REST API and Postgres (register, create trip, add members, add expenses including a receipt upload, balances, settlement, mark as paid), plus permission and validation rules.
+- `server/tests/acceptance.test.ts`: the section 8 acceptance flow driven through the real REST API and a local D1 database from Miniflare (register, create trip, add members, add expenses including a receipt upload, balances, settlement, mark as paid), plus permission and validation rules, and receipt storage (replace, remove, size limits, cascade on trip delete).
 
 ## Acceptance scenario (Bangkok 2026)
 
@@ -111,6 +76,7 @@ Manual check: run `npm run seed`, log in as Alice, open Bangkok 2026, and look a
 ## API
 
 ```
+GET    /api/health                              (no login, used for uptime checks)
 POST   /api/auth/register | /login | /logout     GET /api/auth/me
 GET    /api/trips                               POST /api/trips
 GET    /api/trips/:id                           DELETE /api/trips/:id            (owner)

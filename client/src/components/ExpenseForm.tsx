@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { api, CATEGORIES, CATEGORY_ICONS, money, type Expense, type Trip, type User } from '../api';
 import { Modal } from './Modal';
+import { shrinkImage } from '../shrinkImage';
 
 type SplitMode = 'equal' | 'amount' | 'percent';
 
@@ -90,10 +91,10 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
     if (splitMode !== 'equal') {
       fd.set('shares', JSON.stringify(Object.fromEntries(participants.map((id) => [id, shares[id] ?? '']))));
     }
-    if (receipt) fd.set('receipt', receipt);
     if (removeReceipt) fd.set('removeReceipt', 'true');
     setBusy(true);
     try {
+      if (receipt) fd.set('receipt', await shrinkImage(receipt));
       if (expense) await api.put(`/api/expenses/${expense.id}`, fd);
       else await api.post(`/api/trips/${trip.id}/expenses`, fd);
       onSaved();

@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Must match the Worker name in the Cloudflare dashboard.
+  "name": "tripsplit",
+  "main": "server/src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // The React app. Only /api/* runs the Worker; every other path serves the app (SPA fallback).
+  "assets": {
+    "directory": "client/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // The D1 database is created automatically on the first deploy (no id needed here).
+  // Tables are created by the app itself on the first request (server/src/schema.ts).
+  "d1_databases": [{ "binding": "DB", "database_name": "tripsplit" }]
+}

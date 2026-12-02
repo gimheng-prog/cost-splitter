@@ -1,14 +1,21 @@
 {
   "name": "tripsplit",
   "private": true,
-  "engines": { "node": ">=22" },
-  "workspaces": ["server", "client"],
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "server",
+    "client"
+  ],
   "scripts": {
-    "dev": "npm run dev -w server & npm run dev -w client",
-    "build": "npm run build -w server && npm run build -w client",
-    "migrate": "npm run migrate -w server",
+    "dev": "wrangler dev --port 8787 & npm run dev -w client",
+    "build": "npm run typecheck -w server && npm run build -w client",
     "seed": "npm run seed -w server",
     "test": "npm test -w server",
-    "start": "npm start -w server"
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
   }
 }

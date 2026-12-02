@@ -1,19 +1,13 @@
-import pg from 'pg';
-import { config } from './config.js';
+type Param = string | number | null;
 
-export const pool = new pg.Pool({ connectionString: config.databaseUrl });
+export async function all<T>(db: D1Database, sql: string, ...params: Param[]): Promise<T[]> {
+  return (await db.prepare(sql).bind(...params).all<T>()).results;
+}
 
-export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await fn(client);
-    await client.query('COMMIT');
-    return result;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+export function first<T>(db: D1Database, sql: string, ...params: Param[]): Promise<T | null> {
+  return db.prepare(sql).bind(...params).first<T>();
+}
+
+export function run(db: D1Database, sql: string, ...params: Param[]) {
+  return db.prepare(sql).bind(...params).run();
 }
