@@ -15,7 +15,7 @@ interface Props {
  * Accessible dialog. Focus moves into it on open and returns to the opener on close, Tab cycles
  * inside it, and it does not close on a backdrop click (so typed input is never lost by accident).
  */
-export function Modal({ title, onClose, dirty = false, children }: Props) {
+export function Modal({ title, onClose, dirty = false, children }: Readonly<Props>) {
   const dialogRef = useRef<HTMLDivElement>(null);
   // Keep the latest values in refs so the listeners below are set up once per open.
   const onCloseRef = useRef(onClose);
@@ -63,12 +63,12 @@ export function Modal({ title, onClose, dirty = false, children }: Props) {
         return;
       }
       const first = items[0];
-      const last = items[items.length - 1];
+      const last = items.at(-1);
       const active = document.activeElement;
       const outside = !active || !dialog.contains(active);
       if (e.shiftKey && (active === first || outside || active === dialog)) {
         e.preventDefault();
-        last.focus();
+        last?.focus();
       } else if (!e.shiftKey && (active === last || outside)) {
         e.preventDefault();
         first.focus();

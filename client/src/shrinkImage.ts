@@ -7,7 +7,7 @@
  * so privacy wins over keeping the original bytes. Non-photo types are returned unchanged.
  */
 const UPLOAD_LIMIT = 1_400_000;
-const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
+const PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const ATTEMPTS: [maxSide: number, quality: number][] = [
   [1800, 0.85],
   [1400, 0.75],
@@ -34,7 +34,7 @@ async function loadImage(file: File): Promise<ImageBitmap | HTMLImageElement> {
 }
 
 export async function shrinkImage(file: File): Promise<File> {
-  if (!PHOTO_TYPES.includes(file.type)) return file;
+  if (!PHOTO_TYPES.has(file.type)) return file;
   let img: ImageBitmap | HTMLImageElement;
   try {
     img = await loadImage(file);

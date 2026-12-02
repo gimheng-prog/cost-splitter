@@ -21,7 +21,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
   }, [trip.id]);
 
   useEffect(() => {
-    load();
+    void load();
   }, [load, version]);
 
   /** Runs one payment action at a time. Transfers are refetched whether it succeeded or not. */
@@ -46,7 +46,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
   function markPaid(t: Transfer) {
     if (busy.current) return;
     if (!confirm(`Record that ${t.fromName} paid ${t.toName} ${money(t.amount, trip.currency)}?`)) return;
-    perform(`pay-${t.fromUserId}-${t.toUserId}`, () =>
+    void perform(`pay-${t.fromUserId}-${t.toUserId}`, () =>
       api.post(`/api/trips/${trip.id}/settlements`, {
         fromUserId: t.fromUserId,
         toUserId: t.toUserId,
@@ -58,7 +58,7 @@ export function SettleTab({ trip, version, onChange }: { trip: Trip; version: nu
   function undo(h: { id: number; fromName: string; toName: string; amount: string }) {
     if (busy.current) return;
     if (!confirm(`Undo the recorded payment of ${money(h.amount, trip.currency)} from ${h.fromName} to ${h.toName}?`)) return;
-    perform(`undo-${h.id}`, () => api.del(`/api/trips/${trip.id}/settlements/${h.id}`));
+    void perform(`undo-${h.id}`, () => api.del(`/api/trips/${trip.id}/settlements/${h.id}`));
   }
 
   if (!data) return error ? <div className="error">{error}</div> : <p className="muted">Loading…</p>;

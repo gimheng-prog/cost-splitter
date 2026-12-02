@@ -86,19 +86,28 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
  * against PRAGMA table_info and added only when missing. Runs on every startup, so it works for new and
  * existing databases alike.
  */
-const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+const ADDED_COLUMNS: { column: string; tableInfo: string; alter: string }[] = [
   // Bumped on logout. A JWT is valid only while its `tv` claim matches this value.
-  { table: 'users', column: 'token_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  {
+    column: 'token_version',
+    tableInfo: 'PRAGMA table_info(users)',
+    alter: 'ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 0',
+  },
   // Who recorded a payment. Null for payments recorded before this column existed.
-  { table: 'settlements', column: 'created_by', definition: 'INTEGER REFERENCES users(id)' },
+  {
+    column: 'created_by',
+    tableInfo: 'PRAGMA table_info(settlements)',
+    alter: 'ALTER TABLE settlements ADD COLUMN created_by INTEGER REFERENCES users(id)',
+  },
 ];
 
 async function ensureColumns(db: D1Database): Promise<void> {
-  for (const { table, column, definition } of ADDED_COLUMNS) {
-    const info = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+  // Fixed SQL strings only: nothing here is built from input.
+  for (const { column, tableInfo, alter } of ADDED_COLUMNS) {
+    const info = await db.prepare(tableInfo).all<{ name: string }>();
     if (info.results.some((c) => c.name === column)) continue;
     try {
-      await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
+      await db.prepare(alter).run();
     } catch (err) {
       // Another Worker instance may have added it between the check and the ALTER.
       if (!/duplicate column/i.test(String((err as Error)?.message ?? err))) throw err;
