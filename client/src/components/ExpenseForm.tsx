@@ -41,6 +41,9 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
   );
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  // Compared with the form as first opened, so Modal can confirm before discarding changes.
+  const snapshot = JSON.stringify([description, amount, payerId, expenseDate, category, receipt?.name, removeReceipt, participants, splitMode, shares]);
+  const [initialSnapshot] = useState(snapshot);
 
   const total = Number(amount) || 0;
   const customSum = useMemo(
@@ -109,7 +112,7 @@ export function ExpenseForm({ trip, user, expense, onClose, onSaved }: Props) {
   const equalShare = participants.length ? total / participants.length : 0;
 
   return (
-    <Modal title={expense ? 'Edit expense' : 'Add expense'} onClose={onClose}>
+    <Modal title={expense ? 'Edit expense' : 'Add expense'} onClose={onClose} dirty={snapshot !== initialSnapshot}>
       <form className="form" onSubmit={submit}>
         <label>
           Item description

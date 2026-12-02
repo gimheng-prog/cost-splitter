@@ -3,7 +3,11 @@ export interface User {
   name: string;
   email: string;
 }
-export interface Member extends User {
+/** Emails are only sent to the trip owner and for the viewer's own row, so `email` is optional. */
+export interface Member {
+  id: number;
+  name: string;
+  email?: string;
   joined_at: string;
 }
 export interface TripSummary {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Link, NavLink, useNavigate, useParams } from 'react-router-dom';
 import { api, money, type Trip } from '../api';
 import { useAuth } from '../auth';
@@ -6,6 +6,7 @@ import { BalancesTab } from '../components/BalancesTab';
 import { ExpensesTab } from '../components/ExpensesTab';
 import { MembersTab } from '../components/MembersTab';
 import { SettleTab } from '../components/SettleTab';
+import { useApi } from '../useApi';
 
 const TABS = [
   { key: 'expenses', label: 'Expenses', icon: '🧾' },
@@ -20,18 +21,11 @@ export function TripPage() {
   const tab = (params['*'] || 'expenses').split('/')[0];
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [trip, setTrip] = useState<Trip | null>(null);
-  const [error, setError] = useState('');
   // Bumped after any change so every tab refetches its data.
   const [version, setVersion] = useState(0);
   const refresh = useCallback(() => setVersion((v) => v + 1), []);
-
-  useEffect(() => {
-    api
-      .get<{ trip: Trip }>(`/api/trips/${tripId}`)
-      .then((r) => setTrip(r.trip))
-      .catch((e) => setError(e.message));
-  }, [tripId, version]);
+  const { data, error } = useApi<{ trip: Trip }>(`/api/trips/${tripId}`, [version]);
+  const trip = data?.trip ?? null;
 
   if (error) {
     return (
@@ -44,14 +38,11 @@ export function TripPage() {
   if (!trip || !user) return <p className="muted">Loading…</p>;
   const isOwner = trip.ownerId === user.id;
 
+  // Errors propagate to MembersTab, which shows them next to the delete button.
   async function deleteTrip() {
     if (!confirm(`Delete "${trip!.name}" and all its expenses? This cannot be undone.`)) return;
-    try {
-      await api.del(`/api/trips/${tripId}`);
-      navigate('/');
-    } catch (e) {
-      alert((e as Error).message);
-    }
+    await api.del(`/api/trips/${tripId}`);
+    navigate('/');
   }
 
   return (
