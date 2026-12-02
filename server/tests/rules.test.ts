@@ -213,6 +213,56 @@ describe('request body and error handling', () => {
   });
 });
 
+/** A new trip where Alice paid 60 split three ways: Alice is owed 40, and Bob and Charlie each owe 20. */
+async function makeSettlementTrip(): Promise<number> {
+  const { Alice, Bob, Charlie } = users;
+  const trip = await Alice.agent.post('/api/trips', { name: 'Boundary trip' });
+  const id = trip.body.trip.id;
+  for (const n of ['bob', 'charlie']) {
+    expect((await Alice.agent.post(`/api/trips/${id}/members`, { email: `${n}@example.com` })).status).toBe(201);
+  }
+  const expense = await Alice.agent.post(`/api/trips/${id}/expenses`, {
+    description: 'Boat',
+    amount: '60',
+    participants: [Alice.id, Bob.id, Charlie.id],
+  });
+  expect(expense.status).toBe(201);
+  return id;
+}
+
+describe('settlement cap at the boundary', () => {
+  let id: number;
+  beforeAll(async () => {
+    id = await makeSettlementTrip();
+  });
+
+  it('accepts exactly the outstanding amount and rejects one cent more', async () => {
+    const { Bob, Alice } = users;
+    const pay = (amount: string) =>
+      Bob.agent.post(`/api/trips/${id}/settlements`, { fromUserId: Bob.id, toUserId: Alice.id, amount });
+    expect((await pay('20.01')).status).toBe(400);
+    expect((await pay('20.00')).status).toBe(201);
+    expect((await pay('0.01')).status).toBe(400);
+  });
+});
+
+describe('concurrent settlement payments', () => {
+  it('lets only one of two simultaneous full payments through', async () => {
+    const id = await makeSettlementTrip();
+    const { Alice, Bob, Charlie } = users;
+    const pay = () =>
+      Bob.agent.post(`/api/trips/${id}/settlements`, { fromUserId: Bob.id, toUserId: Alice.id, amount: '20.00' });
+    const results = await Promise.all([pay(), pay()]);
+    expect(results.map((r) => r.status).sort((a, b) => a - b)).toEqual([201, 400]);
+
+    const settlement = await Alice.agent.get(`/api/trips/${id}/settlement`);
+    expect(settlement.body.history).toHaveLength(1);
+    expect(settlement.body.transfers).toEqual([
+      { fromUserId: Charlie.id, fromName: 'Charlie', toUserId: Alice.id, toName: 'Alice', amount: '20.00' },
+    ]);
+  });
+});
+
 describe('signing secret lookup', () => {
   it('retries after a failed lookup instead of caching the failure', async () => {
     const fresh = await createTestEnv();

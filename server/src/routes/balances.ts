@@ -20,6 +20,26 @@ interface SettlementRow {
   to_name: string;
 }
 
+interface SettlementInsertRow {
+  id: number;
+  fromUserId: number;
+  toUserId: number;
+  amountCents: number;
+  settledAt: string;
+}
+
+/**
+ * SQL for a member's net balance on a trip, the same as computeBalances: paid − share + sent − received.
+ * Uses ?1 for the trip id and `userParam` (e.g. '?2') for the member id.
+ */
+function netSql(userParam: string): string {
+  return `((SELECT COALESCE(SUM(amount_cents), 0) FROM expenses WHERE trip_id = ?1 AND payer_id = ${userParam})
+    - (SELECT COALESCE(SUM(ep.share_cents), 0) FROM expense_participants ep JOIN expenses e ON e.id = ep.expense_id
+        WHERE e.trip_id = ?1 AND ep.user_id = ${userParam})
+    + (SELECT COALESCE(SUM(amount_cents), 0) FROM settlements WHERE trip_id = ?1 AND from_user_id = ${userParam})
+    - (SELECT COALESCE(SUM(amount_cents), 0) FROM settlements WHERE trip_id = ?1 AND to_user_id = ${userParam}))`;
+}
+
 async function tripLedger(db: D1Database, tripId: number) {
   const [members, shareRows, settlementRows] = await Promise.all([
     all<{ id: number; name: string }>(
@@ -133,25 +153,29 @@ balanceRoutes.post('/settlements', async (c) => {
   if (!isValidAmount(body.amount)) throw badRequest('Amount must be greater than 0 with at most 2 decimal places');
   const paidCents = toCents(String(body.amount));
 
-  // The payment can't exceed what the payer still owes or what the recipient is still owed.
-  const { balances } = await tripLedger(db, trip.id);
-  const net = (id: number) => balances.find((b) => b.userId === id)?.netCents ?? 0;
-  if (net(fromUserId) >= 0) throw badRequest('The payer does not owe anyone on this trip');
-  if (net(toUserId) <= 0) throw badRequest('The recipient is not owed money on this trip');
-  const outstanding = Math.min(-net(fromUserId), net(toUserId));
-  if (paidCents > outstanding) {
-    throw badRequest(`Amount is more than the outstanding balance of ${fromCents(outstanding)}`);
-  }
-
-  const row = await first<{ id: number; fromUserId: number; toUserId: number; amountCents: number; settledAt: string }>(
+  // The cap check and the insert are one statement, so two requests at the same time can't both pass it.
+  // The row is only inserted while the amount is at most the payer's debt and at most the recipient's credit.
+  // ?1 = trip, ?2 = payer, ?3 = recipient, ?4 = amount.
+  const row = await first<SettlementInsertRow>(
     db,
-    `INSERT INTO settlements (trip_id, from_user_id, to_user_id, amount_cents) VALUES (?, ?, ?, ?)
+    `INSERT INTO settlements (trip_id, from_user_id, to_user_id, amount_cents)
+     SELECT ?1, ?2, ?3, ?4
+      WHERE ?4 <= -${netSql('?2')} AND ?4 <= ${netSql('?3')}
      RETURNING id, from_user_id AS fromUserId, to_user_id AS toUserId, amount_cents AS amountCents, settled_at AS settledAt`,
     trip.id,
     fromUserId,
     toUserId,
     paidCents,
   );
-  const { amountCents, ...rest } = row!;
+  if (!row) {
+    // Nothing was inserted, so look up the reason for the error message.
+    const { balances } = await tripLedger(db, trip.id);
+    const net = (id: number) => balances.find((b) => b.userId === id)?.netCents ?? 0;
+    if (net(fromUserId) >= 0) throw badRequest('The payer does not owe anyone on this trip');
+    if (net(toUserId) <= 0) throw badRequest('The recipient is not owed money on this trip');
+    const outstanding = Math.min(-net(fromUserId), net(toUserId));
+    throw badRequest(`Amount is more than the outstanding balance of ${fromCents(outstanding)}`);
+  }
+  const { amountCents, ...rest } = row;
   return c.json({ settlement: { ...rest, amount: fromCents(amountCents) } }, 201);
 });
