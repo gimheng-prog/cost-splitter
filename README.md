@@ -24,10 +24,10 @@ cp server/.env.example server/.env   # then edit as needed
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://postgres:postgres@localhost:5432/tripsplit` | Postgres connection |
-| `JWT_SECRET` | dev-only value | **Set a long random string in production** |
+| `JWT_SECRET` | dev-only value | **Required in production** (32+ characters), or the server will not start |
 | `PORT` | `4000` | API port |
-| `UPLOAD_DIR` | `uploads` | Where receipt images are stored (relative to `server/`) |
-| `COOKIE_SECURE` | `false` | Set `true` when served over HTTPS |
+| `UPLOAD_DIR` | `uploads` (or `<volume>/uploads` on Railway) | Where receipt images are stored (relative to `server/`) |
+| `COOKIE_SECURE` | `false` (`true` in production) | Set `true` when served over HTTPS |
 | `TEST_DATABASE_URL` | `.../tripsplit_test` | Database the tests use (it is wiped on each run) |
 
 ### Migrations and seed
@@ -53,6 +53,23 @@ Production (the API also serves the built React app):
 npm run build
 npm start          # http://localhost:4000
 ```
+
+## Hosting on Railway
+
+The repo includes a `Dockerfile` and `railway.json`, so Railway builds and runs the app (API plus React app in one service) with no extra setup. Rough cost: the Hobby plan at about US$5 a month, which covers a small app, its database and receipt storage.
+
+1. Sign in at [railway.com](https://railway.com) with GitHub.
+2. **New Project → Deploy from GitHub repo →** `cost-splitter`.
+3. In the project, **+ Create → Database → PostgreSQL**.
+4. Open the `cost-splitter` service → **Variables → Raw Editor**, paste and save:
+   ```
+   DATABASE_URL=${{Postgres.DATABASE_URL}}
+   JWT_SECRET=<a random string of 32+ characters>
+   ```
+5. Right-click the `cost-splitter` service → **Attach volume**, mount path `/data`. Receipts are saved there so they survive redeploys.
+6. Service **Settings → Networking → Generate Domain**. That URL is the app; open it on any phone browser.
+
+On Railway the server detects production automatically: it refuses to start without a strong `JWT_SECRET`, sets secure cookies, and stores receipts on the attached volume. Migrations run on every start. Each push to `main` redeploys. `GET /api/health` is the health check.
 
 ## Tests
 
