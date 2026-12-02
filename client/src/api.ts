@@ -67,7 +67,7 @@ export interface SettlementResponse {
     pays: { toUserId: number; toName: string; amount: string }[];
     receives: { fromUserId: number; fromName: string; amount: string }[];
   }[];
-  history: (Transfer & { id: number; settledAt: string })[];
+  history: (Transfer & { id: number; settledAt: string; createdBy: number | null })[];
 }
 
 export const CATEGORIES = ['Food', 'Transport', 'Accommodation', 'Activities', 'Shopping', 'Other'] as const;

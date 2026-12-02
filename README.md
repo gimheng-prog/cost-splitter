@@ -5,7 +5,7 @@ A group expense tracker for trips. Friends create a trip, record expenses (who p
 - **Frontend:** React + TypeScript (Vite), mobile-first with a bottom tab bar on phones
 - **Backend:** Cloudflare Workers + [Hono](https://hono.dev) + TypeScript, REST/JSON under `/api`
 - **Database:** Cloudflare D1 (SQLite). Money is stored as integer cents.
-- **Auth:** email + password hashed with PBKDF2-SHA256 (100,000 iterations, Web Crypto), JWT in an httpOnly cookie
+- **Auth:** email + password hashed with PBKDF2-SHA256 (100,000 iterations, Web Crypto), JWT in an httpOnly cookie. Login and register are rate-limited, and logout revokes the token.
 - **Receipts:** JPG/PNG. The app shrinks phone photos in the browser (to about 1800 px, JPEG) before upload, and the server stores them in D1 (up to 1.4 MB each). They are served only to trip members.
 
 The React app is served by Workers Static Assets from the same Worker, so the whole app is one deploy on one URL.
@@ -45,6 +45,8 @@ npm test
 - `server/tests/settlement.test.ts`: money helpers, splits, and settlement. Settlement is checked against a brute-force minimum on random small ledgers, and random ledgers must settle to exactly zero.
 - `server/tests/rules.test.ts`: payment rules, calendar dates, custom share values, malformed request bodies, error status codes, and the signing-secret retry.
 - `server/tests/dates.test.ts`: calendar date validation (rejects dates like 2026-02-30).
+- `server/tests/auth.test.ts`: login and register throttling (429), logout revoking tokens on every device, unknown-email responses matching wrong-password ones, and upgrading a first-release database.
+- `server/tests/settlement-undo.test.ts`: who may undo a recorded payment (payer, payee, recorder, owner; 403 for others).
 - `server/tests/acceptance.test.ts`: the section 8 acceptance flow driven through the real REST API and a local D1 database from Miniflare (register, create trip, add members, add expenses including a receipt upload, balances, settlement, mark as paid), plus permission and validation rules, and receipt storage (replace, remove, size limits, cascade on trip delete).
 
 ## Acceptance scenario (Bangkok 2026)
@@ -91,9 +93,14 @@ PUT    /api/expenses/:id                        DELETE /api/expenses/:id        
 GET    /api/trips/:id/balances
 GET    /api/trips/:id/settlement                (transfers, per-member pays/receives, history)
 POST   /api/trips/:id/settlements               (mark a transfer as paid)
+DELETE /api/trips/:id/settlements/:settlementId (undo a payment: recorder, payer, payee or owner)
 ```
 
-Recording a payment (`POST /settlements`, body `fromUserId`, `toUserId`, `amount`) needs the logged-in user to be the payer or the payee (403 otherwise). The payer must owe money on the trip, the recipient must be owed money, and the amount can't be more than the smaller of those two balances (400 otherwise).
+Recording a payment (`POST /settlements`, body `fromUserId`, `toUserId`, `amount`) needs the logged-in user to be the payer or the payee (403 otherwise). The payer must owe money on the trip, the recipient must be owed money, and the amount can't be more than the smaller of those two balances (400 otherwise). Each payment stores who recorded it (`createdBy` in the history).
+
+Undoing a payment (`DELETE /settlements/:settlementId`) is allowed for the person who recorded it, the payer, the payee and the trip owner (403 otherwise). Balances go back as if the payment was never made.
+
+Login is throttled: more than 10 login attempts for one email, or more than 30 login or register attempts from one IP (`cf-connecting-ip`), within 15 minutes returns 429 with a `Retry-After` header. A successful login clears that email's count. Logout bumps the account's token version, so the token stops working on every device, and the user has to log in again everywhere.
 
 Expense body fields: `description`, `amount`, `payerId`, `expenseDate`, `category`, `participants` (array of user ids), `splitMode` (`equal` | `amount` | `percent`), `shares` (`{ userId: value }` for custom splits). In multipart requests, `participants` and `shares` are JSON strings.
 

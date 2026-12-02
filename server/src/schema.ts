@@ -68,7 +68,43 @@ export const MIGRATIONS: { name: string; statements: string[] }[] = [
       'CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     ],
   },
+  {
+    name: '0002_login_throttle',
+    statements: [
+      // Fixed-window counters for login and register throttling. One row per scope, e.g. "email:a@b.c".
+      `CREATE TABLE IF NOT EXISTS rate_limits (
+        scope        TEXT PRIMARY KEY,
+        window_start INTEGER NOT NULL,
+        hits         INTEGER NOT NULL
+      )`,
+    ],
+  },
 ];
+
+/**
+ * Columns added after the first release. SQLite has no ADD COLUMN IF NOT EXISTS, so these are checked
+ * against PRAGMA table_info and added only when missing. Runs on every startup, so it works for new and
+ * existing databases alike.
+ */
+const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
+  // Bumped on logout. A JWT is valid only while its `tv` claim matches this value.
+  { table: 'users', column: 'token_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
+  // Who recorded a payment. Null for payments recorded before this column existed.
+  { table: 'settlements', column: 'created_by', definition: 'INTEGER REFERENCES users(id)' },
+];
+
+async function ensureColumns(db: D1Database): Promise<void> {
+  for (const { table, column, definition } of ADDED_COLUMNS) {
+    const info = await db.prepare(`PRAGMA table_info(${table})`).all<{ name: string }>();
+    if (info.results.some((c) => c.name === column)) continue;
+    try {
+      await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run();
+    } catch (err) {
+      // Another Worker instance may have added it between the check and the ALTER.
+      if (!/duplicate column/i.test(String((err as Error)?.message ?? err))) throw err;
+    }
+  }
+}
 
 const ready = new WeakMap<D1Database, Promise<void>>();
 
@@ -86,6 +122,7 @@ async function applyMigrations(db: D1Database): Promise<void> {
       db.prepare('INSERT OR IGNORE INTO schema_migrations (name) VALUES (?)').bind(m.name),
     ]);
   }
+  await ensureColumns(db);
 }
 
 /** Runs migrations once per database per Worker instance. */
